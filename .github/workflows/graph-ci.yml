@@ -88,8 +88,116 @@ jobs:
               catch (ArgumentException) { return; }
               throw new Exception("Empty expression was accepted");
           });
-          Console.WriteLine($"Regression checks: {cases.Length + 4}; failures: {failures}");
+          var empty = new Dictionary<string, double>();
+          var defaults = new DesignCheckSettings(0, 1, 5, 0, 1, SampleTrend.NonDecreasing, 0, 0.01);
+          void Require(bool condition, string message = "Assertion failed")
+          {
+              if (!condition) throw new Exception(message);
+          }
+          void Reject(Action action)
+          {
+              try { action(); } catch (ArgumentException) { return; }
+              throw new Exception("Invalid input accepted");
+          }
+          Check("Validation includes both endpoints and accepts linear curve", () => {
+              var r = DesignValidation.Run(defaults, (x, p) => x, empty);
+              Require(r.Passed && r.Total == 5);
+              Near(r.Scenarios[0].Samples.First().X, 0);
+              Near(r.Scenarios[0].Samples.Last().X, 1);
+              Near(r.Scenarios[0].Minimum!.Value, 0);
+              Near(r.Scenarios[0].Maximum!.Value, 1);
+          });
+          Check("Output constraints count failed samples once", () => {
+              var r = DesignValidation.Run(defaults with { YMin = 0.5, YMax = 0.7 }, (x, p) => x, empty);
+              Require(r.Failed == 4 && !r.Passed);
+          });
+          Check("Trend detects reversals", () => {
+              var r = DesignValidation.Run(defaults, (x, p) => 1 - x, empty);
+              Require(r.Failed == 4 && r.Scenarios[0].Samples[1].Issue.Contains("Decreases"));
+          });
+          Check("Non-increasing with tolerance", () => {
+              var r = DesignValidation.Run(defaults with { Trend = SampleTrend.NonIncreasing, TrendTolerance = 0.3 }, (x, p) => x, empty);
+              Require(r.Passed);
+          });
+          Check("Non-finite and exception samples remain in evidence", () => {
+              var r = DesignValidation.Run(defaults, (x, p) => x == 0 ? double.NaN : x == 1 ? throw new FormatException("bad input") : x, empty);
+              Require(r.Total == 5 && r.Failed == 2);
+              Require(r.Scenarios[0].Samples[0].Value == null && r.Scenarios[0].Samples[^1].Issue.Contains("bad input"));
+              Require(DesignValidation.ToCsv(r).Split("\r\n", StringSplitOptions.RemoveEmptyEntries).Length == 6);
+          });
+          Check("No finite values yields null bounds", () => {
+              var r = DesignValidation.Run(defaults, (x, p) => double.PositiveInfinity, empty);
+              Require(r.Failed == 5 && r.Scenarios[0].Minimum == null && r.Scenarios[0].Maximum == null);
+          });
+          Check("Comparison uses absolute error", () => {
+              var r = DesignValidation.Run(defaults, (x, p) => x, empty, (x, p) => x + 0.02);
+              Require(r.Failed == 5);
+              Near(r.Scenarios[0].MaxError!.Value, 0.02);
+          });
+          Check("Undefined reference fails", () => {
+              var r = DesignValidation.Run(defaults, (x, p) => x, empty, (x, p) => double.NaN);
+              Require(r.Failed == 5 && r.Scenarios[0].MaxError == null);
+          });
+          Check("Parameter sweep isolates captured state", () => {
+              var p = new Dictionary<string,double> { ["gain"] = 0.5 };
+              var r = DesignValidation.Run(defaults with { SweepParameter = "gain", SweepMin = 0, SweepMax = 2, SweepSteps = 3 },
+                  (x, v) => x * v["gain"], p);
+              Require(r.Scenarios.Count == 3 && r.Total == 15 && r.Failed == 2);
+              Near(p["gain"], 0.5);
+              Near(r.Scenarios.Last().SweepValue!.Value, 2);
+          });
+          Check("Time sweep aliases are synchronized", () => {
+              var p = new Dictionary<string,double> { ["t"] = 0, ["time"] = 0 };
+              var r = DesignValidation.Run(defaults with { SweepParameter = "time", SweepMin = 0, SweepMax = 1, SweepSteps = 2 },
+                  (x, v) => v["t"] - v["time"], p);
+              Require(r.Passed);
+          });
+          Check("Invalid domains, bounds, sample budgets and tolerances rejected", () => {
+              Reject(() => DesignValidation.Run(defaults with { XMax = 0 }, (x, p) => x, empty));
+              Reject(() => DesignValidation.Run(defaults with { YMin = 2 }, (x, p) => x, empty));
+              Reject(() => DesignValidation.Run(defaults with { TrendTolerance = -1 }, (x, p) => x, empty));
+              Reject(() => DesignValidation.Run(defaults with { Samples = 2001, SweepParameter = "gain", SweepMin = 0, SweepMax = 1, SweepSteps = 51 },
+                  (x, p) => x, new Dictionary<string,double> { ["gain"] = 1 }));
+          });
+          Check("Collapsed double sample grid rejected", () => {
+              Reject(() => DesignValidation.Run(defaults with { XMin = 1e16, XMax = 1e16 + 2 }, (x, p) => 0, empty));
+          });
+          Check("Cancellation is propagated", () => {
+              using var cts = new CancellationTokenSource();
+              cts.Cancel();
+              try { DesignValidation.Run(defaults, (x, p) => x, empty, cancellation: cts.Token); }
+              catch (OperationCanceledException) { return; }
+              throw new Exception("Cancelled run completed");
+          });
+          Check("Curve snapshot preserves tangents and ignores later edits", () => {
+              var keys = new List<CurveKey> { new() { X = 0, Y = 0, TangentMode = "Linear" }, new() { X = 1, Y = 1, TangentMode = "Linear" } };
+              var eval = CurveDesignerMath.CreateSnapshotEvaluator(keys, CurveExtrapolationMode.Clamp, CurveExtrapolationMode.Continue);
+              keys[1].Y = 10;
+              Near(eval(0.5), 0.5); Near(eval(-1), 0); Near(eval(2), 2);
+          });
+          Check("Engine export rejects gaps and float precision collapse", () => {
+              Reject(() => SampledCurveExport.Unity(new[] {(0d, 0d), (1d, double.NaN)}));
+              Reject(() => SampledCurveExport.Unreal(new[] {(1e16, 0d), (1e16 + 2, 1d)}));
+          });
+          Check("Unity export uses linear segment tangents and explicit clamp", () => {
+              string code = SampledCurveExport.Unity(new[] {(0d, 0d), (1d, 2d), (2d, 2d)});
+              Require(code.Contains("new Keyframe(1f, 2f, 2f, 0f)") && code.Contains("WrapMode.ClampForever"));
+          });
+          Check("Unreal export has one named row and numeric time columns", () => {
+              string csv = SampledCurveExport.Unreal(new[] {(0d, 0d), (0.5, 2d), (1d, 3d)});
+              Require(csv == "Name,0,0.5,1\r\nCurve,0,2,3\r\n");
+          });
+          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17}; failures: {failures}");
           return failures == 0 ? 0 : 1;
           '@ | Set-Content (Join-Path $testDir 'Program.cs')
           dotnet run --project (Join-Path $testDir 'Regression.csproj') --configuration Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish self-contained Windows x64 build
+        run: dotnet publish GraphCalculator.csproj --configuration Release --runtime win-x64 --self-contained true --output "${{ runner.temp }}/graph-calculator"
+      - name: Archive Windows application
+        uses: actions/upload-artifact@v4
+        with:
+          name: Graph-Calculator-win-x64
+          path: ${{ runner.temp }}/graph-calculator/
+          if-no-files-found: error

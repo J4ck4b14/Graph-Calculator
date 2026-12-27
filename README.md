@@ -13,10 +13,46 @@ You do **not** need to be a mathematician to use it. The first half of this READ
 
 ---
 
+## From visual prototype to a checked design
+
+Use **Validate design…** in the top toolbar to turn a scalar function or the
+active Curve Designer channel into a sampled acceptance test. The validation
+window does not change your workspace.
+
+| Task | Example |
+|---|---|
+| Input response | Check that a joystick curve stays in [0, 1] and never decreases over x = 0…1. |
+| Damage falloff | Check that a distance-based damage curve stays between 0 and 100 and never increases. Sweep the radius parameter to find failed tunings. |
+| Regression | Compare a proposed implementation with a reference curve and flag samples exceeding a chosen absolute error. |
+| Engine handoff | Export a passing setting to a Unity C# AnimationCurve or an Unreal CurveTable CSV (select Linear interpolation on import). |
+
+1. Select the expression or active curve, optionally a reference, then set the
+   domain and sample count. Domain limits default to authored limits when
+   available. An expression evaluated outside its own domain fails.
+2. Enter optional output bounds, a monotonic trend, and tolerances. Every
+   non-finite value or evaluation error is a failure, including reference errors.
+3. Optionally select one parameter to sweep; all other values and the timeline
+   are captured when the validation window opens.
+4. Run checks, inspect a setting on the graph, and toggle **Failures only** to
+   find the exact X and reason. Export CSV for analysis or JSON for the complete
+   captured configuration, source definitions and evidence.
+5. Export the selected passing setting as a piecewise-linear engine asset.
+
+The checks sample a uniformly spaced grid including the endpoints (2–2001
+samples per setting, up to 51 settings and 40,000 total samples). They do not
+prove continuous bounds, monotonicity or accuracy between samples. The exported
+asset is a sampled approximation over the chosen domain, not the exact analytic
+function or spline; Unity clamps outside the sampled range. Engine exports
+reject undefined, non-finite or unrepresentable keys rather than silently
+dropping them. A sweep does not modify the live sliders.
+
+The CI workflow builds the WPF app, runs numerical regressions and publishes a
+self-contained Windows x64 application artifact on successful runs.
+
 ## Contents
 
 - [Run it](#run-it)
-- [The three workspaces in one minute](#the-three-workspaces-in-one-minute)
+- [The four workspaces in one minute](#the-three-workspaces-in-one-minute)
 - [A ten-minute tour](#a-ten-minute-tour)
 - [Plain-language glossary](#plain-language-glossary)
 - [Function Lab — beginner guide](#function-lab--beginner-guide)
@@ -60,7 +96,7 @@ The project intentionally does not ship an old compiled `bin` build. Rebuilding 
 
 # The four workspaces in one minute
 
-The workspace selector is at the top of the window.
+The four workspaces are directly accessible in the top navigation bar.
 
 Function/curve graph tools use a **shared horizontal tray** above the graph. Timeline, 2D/3D view, inspection tools and the contextual Dynamics tools are tabs in the same space, so opening one replaces the previous tool instead of stacking another vertical panel above the graph.
 

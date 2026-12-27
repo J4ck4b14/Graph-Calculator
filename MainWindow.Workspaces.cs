@@ -25,10 +25,10 @@ namespace GraphCalculator
             SetWorkspaceMode(_workspaceMode, updateCombo: true);
         }
 
-        private void WorkspaceModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        private void WorkspaceModeNavigator_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (!IsLoaded || _loadingWorkspace) return;
-            WorkspaceMode mode = WorkspaceModeComboBox.SelectedIndex switch
+            WorkspaceMode mode = WorkspaceModeNavigator.SelectedIndex switch
             {
                 1 => WorkspaceMode.CurveDesigner,
                 2 => WorkspaceMode.EconomyDesigner,
@@ -41,8 +41,8 @@ namespace GraphCalculator
         private void SetWorkspaceMode(WorkspaceMode mode, bool updateCombo)
         {
             _workspaceMode = mode;
-            if (updateCombo && WorkspaceModeComboBox != null)
-                WorkspaceModeComboBox.SelectedIndex = mode switch
+            if (updateCombo && WorkspaceModeNavigator != null)
+                WorkspaceModeNavigator.SelectedIndex = mode switch
                 {
                     WorkspaceMode.CurveDesigner => 1,
                     WorkspaceMode.EconomyDesigner => 2,

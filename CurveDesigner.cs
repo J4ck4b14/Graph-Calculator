@@ -189,6 +189,24 @@ namespace GraphCalculator
             return EvaluateResolved(tangents, x, before, after);
         }
 
+        /// <summary>Freeze keys, tangent weights, tension and extrapolation for repeatable off-screen evaluation.</summary>
+        public static Func<double, double> CreateSnapshotEvaluator(IEnumerable<CurveKey> source,
+            CurveExtrapolationMode before, CurveExtrapolationMode after)
+        {
+            var keys = Ordered(source.Select(key => new CurveKey
+            {
+                Id = key.Id, X = key.X, Y = key.Y, LinkedTangents = false,
+                InTangent = key.InTangent, OutTangent = key.OutTangent,
+                InWeight = key.InWeight, OutWeight = key.OutWeight, TangentMode = key.TangentMode
+            }));
+            if (keys.Count == 0 || !HasDistinctX(keys)) throw new ArgumentException("Distinct curve keys are required.");
+            if (keys.Any(k => !double.IsFinite(k.X) || !double.IsFinite(k.Y)))
+                throw new ArgumentException("Curve keys must be finite.");
+            if (keys.Count == 1) return _ => keys[0].Y;
+            var resolved = ResolveTangents(keys);
+            return x => double.IsFinite(x) ? EvaluateResolved(resolved, x, before, after) : double.NaN;
+        }
+
         public static List<GraphPoint> Sample(IReadOnlyList<CurveKey> source, int samplesPerSegment = 64)
         {
             List<CurveKey> keys = Ordered(source);
