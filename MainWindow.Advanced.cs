@@ -625,7 +625,7 @@ namespace GraphCalculator
             var dialog = new SaveFileDialog
             {
                 Title = "Export for an engine",
-                Filter = "Unity AnimationCurve C# (*.cs)|*.cs|Godot Curve resource (*.tres)|*.tres|Unreal CurveTable CSV (*.csv)|*.csv|1D LUT PNG (*.png)|*.png|Engine samples JSON (*.json)|*.json|Curve samples CSV (*.csv)|*.csv|HLSL function (*.hlsl)|*.hlsl",
+                Filter = "Unity AnimationCurve C# (*.cs)|*.cs|Godot Curve resource (*.tres)|*.tres|Unreal CurveTable CSV (import as Linear) (*.csv)|*.csv|1D LUT PNG (*.png)|*.png|Engine samples JSON (*.json)|*.json|Curve samples CSV (*.csv)|*.csv|HLSL function (*.hlsl)|*.hlsl",
                 FilterIndex = hlslSource != null && curveSource == null ? 7 : 1,
                 AddExtension = true,
                 FileName = "graph-export"
@@ -660,6 +660,7 @@ namespace GraphCalculator
                 if (!(minX < maxX)) return;
 
                 List<GraphPoint> points = SampleScalarForExport(curveSource.Compiled!, variables, minX, maxX, 256);
+                SampledCurveExport.Validate(points.Select(p => (p.X, p.Y)).ToArray(), dialog.FilterIndex is 1 or 3);
                 switch (dialog.FilterIndex)
                 {
                     case 1:
@@ -714,31 +715,7 @@ namespace GraphCalculator
         }
 
         private static string BuildUnityAnimationCurve(string expression, IReadOnlyList<GraphPoint> points)
-        {
-            var sb = new StringBuilder();
-            sb.AppendLine("using UnityEngine;");
-            sb.AppendLine();
-            sb.AppendLine("public static class GraphCurveExport");
-            sb.AppendLine("{");
-            sb.AppendLine($"    // Source: {expression.Replace("\r", " ").Replace("\n", " ")}");
-            sb.AppendLine("    public static AnimationCurve Create()");
-            sb.AppendLine("    {");
-            sb.AppendLine("        return new AnimationCurve(");
-            List<GraphPoint> finite = points.Where(p => double.IsFinite(p.Y)).ToList();
-            for (int i = 0; i < finite.Count; i++)
-            {
-                GraphPoint p = finite[i];
-                string comma = i == finite.Count - 1 ? string.Empty : ",";
-                sb.Append("            new Keyframe(")
-                    .Append(((float)p.X).ToString("R", CultureInfo.InvariantCulture)).Append("f, ")
-                    .Append(((float)p.Y).ToString("R", CultureInfo.InvariantCulture)).Append("f)")
-                    .Append(comma).AppendLine();
-            }
-            sb.AppendLine("        );");
-            sb.AppendLine("    }");
-            sb.AppendLine("}");
-            return sb.ToString();
-        }
+            => SampledCurveExport.Unity(points.Select(p => (p.X, p.Y)).ToArray());
 
         private static string BuildGodotCurveResource(IReadOnlyList<GraphPoint> points)
         {
@@ -757,12 +734,7 @@ namespace GraphCalculator
         }
 
         private static string BuildUnrealCurveTableCsv(IReadOnlyList<GraphPoint> points)
-        {
-            var sb = new StringBuilder("Name,Time,Value\n");
-            foreach (GraphPoint p in points.Where(p => double.IsFinite(p.Y)))
-                sb.Append("Curve,").Append(p.X.ToString("R", CultureInfo.InvariantCulture)).Append(',').Append(p.Y.ToString("R", CultureInfo.InvariantCulture)).AppendLine();
-            return sb.ToString();
-        }
+            => SampledCurveExport.Unreal(points.Select(p => (p.X, p.Y)).ToArray());
 
         private void WriteLutPng(string path, IReadOnlyList<GraphPoint> points)
         {
