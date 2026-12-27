@@ -1,0 +1,95 @@
+name: Graph Calculator CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build WPF application
+        run: dotnet build GraphCalculator.csproj --configuration Release
+      - name: Run numerical regression cases
+        shell: pwsh
+        run: |
+          # Keep the test project outside the application's default Compile glob.
+          $testDir = Join-Path $env:RUNNER_TEMP 'graph-math-regression'
+          New-Item -ItemType Directory -Force $testDir | Out-Null
+          $appProject = [System.Security.SecurityElement]::Escape((Resolve-Path GraphCalculator.csproj).Path)
+          @"
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net8.0-windows</TargetFramework>
+              <UseWPF>true</UseWPF>
+              <ImplicitUsings>enable</ImplicitUsings>
+            </PropertyGroup>
+            <ItemGroup><ProjectReference Include="$appProject" /></ItemGroup>
+          </Project>
+          "@ | Set-Content (Join-Path $testDir 'Regression.csproj')
+          @'
+          using GraphCalculator;
+
+          var cases = new (string Expression, double Expected)[]
+          {
+              ("2+3*4", 14),
+              ("(2+3)*4", 20),
+              ("2^3^2", 512),
+              ("-2^2", -4),
+              ("2^-3", 0.125),
+              ("2(3+4)", 14),
+              ("sin(pi/2)", 1),
+              ("cos(pi)", -1),
+              ("sqrt(81)", 9),
+              ("1.5e2+0.25", 150.25),
+              ("abs(-3)", 3),
+              ("2<3", 1),
+              ("3<2", 0)
+          };
+          int failures = 0;
+          void Check(string name, Action test)
+          {
+              try { test(); Console.WriteLine($"PASS {name}"); }
+              catch (Exception ex) { failures++; Console.Error.WriteLine($"FAIL {name}: {ex.Message}"); }
+          }
+          void Near(double actual, double expected)
+          {
+              if (!double.IsFinite(actual) || Math.Abs(actual - expected) > 1e-9 * Math.Max(1, Math.Abs(expected)))
+                  throw new Exception($"Expected {expected}; received {actual}");
+          }
+          foreach (var (expression, expected) in cases)
+              Check(expression, () => Near(CalculatorEngine.Evaluate(expression), expected));
+          Check("Compiled expression can be reused", () => {
+              var expr = CalculatorEngine.Compile("y=2x^2+1");
+              if (!expr.DependsOnX || expr.DependsOnY) throw new Exception("Incorrect variable dependencies");
+              Near(expr.Evaluate(0), 1); Near(expr.Evaluate(3), 19); Near(expr.Evaluate(-3), 19);
+          });
+          Check("Two variables and parameter", () => Near(CalculatorEngine.Compile("x+y+a").Evaluate(2, 3, new Dictionary<string,double> { ["a"] = 4 }), 9));
+          Check("Malformed expression rejected", () => {
+              try { CalculatorEngine.Evaluate("(2+3"); }
+              catch (FormatException) { return; }
+              throw new Exception("Malformed expression was accepted");
+          });
+          Check("Empty expression rejected", () => {
+              try { CalculatorEngine.Evaluate(" "); }
+              catch (ArgumentException) { return; }
+              throw new Exception("Empty expression was accepted");
+          });
+          Console.WriteLine($"Regression checks: {cases.Length + 4}; failures: {failures}");
+          return failures == 0 ? 0 : 1;
+          '@ | Set-Content (Join-Path $testDir 'Program.cs')
+          dotnet run --project (Join-Path $testDir 'Regression.csproj') --configuration Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
