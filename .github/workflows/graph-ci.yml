@@ -42,6 +42,7 @@ jobs:
           "@ | Set-Content (Join-Path $testDir 'Regression.csproj')
           @'
           using GraphCalculator;
+          using System.Windows;
 
           var cases = new (string Expression, double Expected)[]
           {
@@ -187,7 +188,70 @@ jobs:
               string csv = SampledCurveExport.Unreal(new[] {(0d, 0d), (0.5, 2d), (1d, 3d)});
               Require(csv == "Name,0,0.5,1\r\nCurve,0,2,3\r\n");
           });
-          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17}; failures: {failures}");
+          Check("Economy camera round trip and cursor anchored zoom", () => {
+              var camera = new EconomyGraphCamera();
+              camera.PanTo(new Point(-330, 125));
+              var anchor = new Point(532, 182);
+              var world = camera.ToWorld(anchor);
+              camera.ZoomAt(1.7, anchor);
+              Near(camera.ToScreen(world).X, anchor.X); Near(camera.ToScreen(world).Y, anchor.Y);
+              var arbitrary = new Point(-182, 475);
+              var roundTrip = camera.ToWorld(camera.ToScreen(arbitrary));
+              Near(roundTrip.X, arbitrary.X); Near(roundTrip.Y, arbitrary.Y);
+          });
+          Check("Economy zoom clamps and ignores invalid factors", () => {
+              var camera = new EconomyGraphCamera();
+              var anchor = new Point(100, 100); var world = camera.ToWorld(anchor);
+              camera.ZoomAt(10000, anchor); Near(camera.Zoom, EconomyGraphCamera.MaxZoom);
+              camera.ZoomAt(0.00001, anchor); Near(camera.Zoom, EconomyGraphCamera.MinZoom);
+              camera.ZoomAt(double.NaN, anchor); Near(camera.Zoom, EconomyGraphCamera.MinZoom);
+              Near(camera.ToScreen(world).X, anchor.X); Near(camera.ToScreen(world).Y, anchor.Y);
+          });
+          Check("Economy fit frames bounds with negative node positions", () => {
+              var camera = new EconomyGraphCamera();
+              var bounds = new Rect(-300, -550, 1700, 1300);
+              camera.Fit(bounds, new Size(800, 600));
+              var a = camera.ToScreen(bounds.TopLeft); var b = camera.ToScreen(bounds.BottomRight);
+              Require(a.X >= 0 && a.Y >= 0 && b.X <= 800 && b.Y <= 600);
+              Near((a.X + b.X) / 2, 400); Near((a.Y + b.Y) / 2, 300);
+          });
+          Check("Economy fit empty resets camera safely", () => {
+              var camera = new EconomyGraphCamera();
+              camera.ZoomAt(2, new Point(100, 100)); camera.PanTo(new Point(-100, 1));
+              camera.Fit(Rect.Empty, new Size(800, 600));
+              Near(camera.Zoom, 1); Near(camera.Offset.X, 16); Near(camera.Offset.Y, 16);
+          });
+          Check("Economy directional connection rules", () => {
+              var source = new EconomyNode { Kind = EconomyNodeKind.Source, Resource = "Gold" };
+              var pool = new EconomyNode { Kind = EconomyNodeKind.Pool, Resource = "Gold" };
+              var sink = new EconomyNode { Kind = EconomyNodeKind.Sink, Resource = "XP" };
+              var action = new EconomyNode { Kind = EconomyNodeKind.Action };
+              var evt = new EconomyNode { Kind = EconomyNodeKind.Event };
+              Require(EconomyGraphCamera.CanConnect(source, pool) && EconomyGraphCamera.CanConnect(pool, sink));
+              Require(!EconomyGraphCamera.CanConnect(sink, pool) && !EconomyGraphCamera.CanConnect(pool, source));
+              Require(!EconomyGraphCamera.CanConnect(pool, evt) && !EconomyGraphCamera.CanConnect(pool, action));
+              Require(EconomyGraphCamera.CanConnect(action, pool) && !EconomyGraphCamera.CanConnect(pool, pool));
+          });
+          Check("Economy curved wire endpoints and split keep the path exact", () => {
+              var wire = EconomyWireCurve.Create(new Point(120, 40), new Point(-80, -110), 34);
+              Require(wire.At(0) == wire.Start && wire.At(1) == wire.End);
+              var (left, right) = wire.Split();
+              var mid = wire.At(0.5);
+              Near(left.End.X, mid.X); Near(left.End.Y, mid.Y);
+              Near(right.Start.X, mid.X); Near(right.Start.Y, mid.Y);
+              Near(left.At(0.5).X, wire.At(0.25).X); Near(left.At(0.5).Y, wire.At(0.25).Y);
+              Near(right.At(0.5).X, wire.At(0.75).X); Near(right.At(0.5).Y, wire.At(0.75).Y);
+          });
+          Check("Economy backward and parallel wires do not collapse into one line", () => {
+              var a = new Point(200, 80); var b = new Point(0, 80);
+              var reverse = EconomyWireCurve.Create(a, b);
+              Require(reverse.At(0.5).Y > a.Y);
+              var laneA = EconomyWireCurve.Create(a, b, -17);
+              var laneB = EconomyWireCurve.Create(a, b, 17);
+              Require(laneA.At(0.5).Y < laneB.At(0.5).Y);
+              Require(reverse.Tangent(1).Length > 0);
+          });
+          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17 + 7}; failures: {failures}");
           return failures == 0 ? 0 : 1;
           '@ | Set-Content (Join-Path $testDir 'Program.cs')
           dotnet run --project (Join-Path $testDir 'Regression.csproj') --configuration Release
