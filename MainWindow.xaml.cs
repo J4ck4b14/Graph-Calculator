@@ -103,7 +103,7 @@ namespace GraphCalculator
             InitializeWorkspaceModes();
             InitializeProjectIntegration();
             InitializeDynamicsInspectorAndTheme();
-            InitializeSystemSimulator();
+            InitializeSystemsDesigner();
             UpdateViewRangeText();
             ScheduleRender(10);
 
