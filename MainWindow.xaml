@@ -965,7 +965,7 @@
                                 <Border Background="{DynamicResource SubtleBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="7">
                                     <StackPanel>
                                         <TextBlock Text="1. Add a Source/Event, a Pool, and a Sink." FontSize="10.5"/>
-                                        <TextBlock Text="2. Turn on Connect; click the origin node, then the destination." FontSize="10.5" Margin="0,2,0,0"/>
+                                        <TextBlock Text="2. Drag from an output port to an input port to create a flow." FontSize="10.5" Margin="0,2,0,0"/>
                                         <TextBlock Text="3. Select each flow and set its Rate. Unknown names become sliders." FontSize="10.5" Margin="0,2,0,0"/>
                                         <TextBlock Text="4. Press ▶. Flow colour tells you the resource; moving dots show actual traffic." FontSize="10.5" Margin="0,2,0,0"/>
                                         <TextBlock Text="5. Use Predictions for many runs and Balance search for target-driven tuning." FontSize="10.5" Margin="0,2,0,0"/>
@@ -1001,7 +1001,6 @@
                                         <Button Content="+ Gate" Padding="7,3" Margin="4,0,0,0" Click="EconomyAddGateButton_Click" ToolTip="Routing buffer; use outgoing flow conditions/chances to branch resources"/>
                                         <Button Content="+ Queue" Padding="7,3" Margin="4,0,0,0" Click="EconomyAddQueueButton_Click" ToolTip="Storage stage intended for paced or delayed release"/>
                                         <Button Content="+ Register" Padding="7,3" Margin="4,0,0,0" Click="EconomyAddRegisterButton_Click" ToolTip="Numeric state pool for counters, reputation, pressure or abstract values"/>
-                                        <ToggleButton x:Name="EconomyConnectToggle" Content="Connect" Padding="7,3" Margin="4,0,0,0" Checked="EconomyConnectToggle_Changed" Unchecked="EconomyConnectToggle_Changed"/>
                                     </WrapPanel>
                                     <WrapPanel Margin="0,7,0,0">
                                         <ComboBox x:Name="EconomyExampleComboBox" Width="215" SelectedIndex="0">
@@ -1026,7 +1025,7 @@
                                         <Button Content="Distribute" Padding="6,2" Margin="3,0,0,0" Click="EconomyDistributeButton_Click"/>
                                         <TextBox x:Name="EconomyGridStepTextBox" Width="38" Text="20" Margin="5,0,0,0" Padding="2" ToolTip="Grid step"/><Button Content="Snap" Padding="6,2" Margin="3,0,0,0" Click="EconomySnapSelectedButton_Click"/>
                                     </WrapPanel>
-                                    <TextBlock x:Name="EconomyConnectHintText" Text="Drag nodes to arrange them. Ctrl+click for multi-select." Foreground="{DynamicResource MutedTextBrush}" FontSize="10" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="EconomyConnectHintText" Text="Drag ports to connect. Ctrl+click for multi-select; right-click the canvas to add nodes." Foreground="{DynamicResource MutedTextBrush}" FontSize="10" Margin="0,6,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </GroupBox>
 
@@ -1762,7 +1761,7 @@
                         </Grid>
 
                         <Grid x:Name="EconomyWorkspacePanel" Grid.RowSpan="5" Background="{DynamicResource PanelBackgroundBrush}" Visibility="Collapsed">
-                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="2*"/><RowDefinition Height="1.15*"/></Grid.RowDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="2*" MinHeight="100"/><RowDefinition Height="6"/><RowDefinition Height="1.15*" MinHeight="70"/></Grid.RowDefinitions>
                             <Border Background="{DynamicResource SubtleBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="8" Margin="2,0,2,8">
                                 <DockPanel>
                                     <TextBlock Text="Economy simulation" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
@@ -1785,20 +1784,37 @@
                                 </DockPanel>
                             </Border>
                             <Grid Grid.Row="1">
-                                <Canvas x:Name="EconomyCanvas" Background="{DynamicResource GraphBackgroundBrush}" ClipToBounds="True" SizeChanged="EconomyCanvas_SizeChanged" MouseLeftButtonDown="EconomyCanvas_MouseLeftButtonDown"/>
-                                <Border x:Name="EconomyResourceLegendBorder" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10" Padding="7" Background="{DynamicResource OverlayBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" IsHitTestVisible="False" Visibility="Collapsed">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Border Background="{DynamicResource SubtleBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,1,1,0" Padding="4">
+                                    <WrapPanel VerticalAlignment="Center">
+                                        <Button Content="−" MinWidth="28" Padding="6,2" Click="EconomyZoomOut_Click" ToolTip="Zoom out"/>
+                                        <Button Content="+" MinWidth="28" Margin="3,0" Padding="6,2" Click="EconomyZoomIn_Click" ToolTip="Zoom in"/>
+                                        <Button Click="EconomyZoomReset_Click" ToolTip="Reset to 100% around the center" Padding="7,2"><TextBlock x:Name="EconomyZoomText" Text="100%" MinWidth="43" TextAlignment="Center"/></Button>
+                                        <Button Content="Fit all" Margin="6,0" Padding="7,2" Click="EconomyFit_Click" ToolTip="Frame the whole graph (F)"/>
+                                        <TextBlock Text="Wheel · zoom   |   Middle-drag · pan   |   Right-click · add" Margin="5,0" FontSize="10" VerticalAlignment="Center" Foreground="{DynamicResource MutedTextBrush}"/>
+                                    </WrapPanel>
+                                </Border>
+                                <Grid x:Name="EconomyViewport" Grid.Row="1" Background="{DynamicResource GraphBackgroundBrush}" ClipToBounds="True"
+                                      Focusable="True" FocusVisualStyle="{x:Null}" SizeChanged="EconomyViewport_SizeChanged"
+                                      PreviewMouseDown="EconomyViewport_MouseDown" PreviewMouseUp="EconomyViewport_MouseUp" MouseMove="EconomyViewport_MouseMove"
+                                      PreviewMouseWheel="EconomyViewport_MouseWheel" LostMouseCapture="EconomyViewport_LostMouseCapture" PreviewKeyDown="EconomyViewport_KeyDown">
+                                    <Border x:Name="EconomyGridLayer" IsHitTestVisible="False"/>
+                                    <Canvas x:Name="EconomyCanvas" ClipToBounds="False"/>
+                                    <TextBlock x:Name="EconomyEmptyCanvasText" Text="Right-click anywhere to add your first node." HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource MutedTextBrush}" FontSize="13" Margin="16" TextWrapping="Wrap" IsHitTestVisible="False"/>
+                                </Grid>
+                                <Border Grid.Row="2" Background="{DynamicResource SubtleBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,1,1" Padding="5,3">
                                     <StackPanel>
-                                        <TextBlock Text="Resources" FontWeight="SemiBold" FontSize="10.5" Margin="0,0,0,3"/>
-                                        <StackPanel x:Name="EconomyResourceLegendPanel"/>
-                                        <TextBlock Text="Line colour = resource · moving packets = accepted transfers" Foreground="{DynamicResource MutedTextBrush}" FontSize="9.5" Margin="0,4,0,0"/>
-                                        <TextBlock Text="◆ conversion · dashed = delayed · arrow/chevron = direction" Foreground="{DynamicResource MutedTextBrush}" FontSize="9.2" Margin="0,1,0,0"/>
+                                        <Border x:Name="EconomyResourceLegendBorder" Visibility="Collapsed" Padding="2" IsHitTestVisible="False">
+                                            <WrapPanel x:Name="EconomyResourceLegendPanel"/>
+                                        </Border>
+                                        <Expander Header="Model diagnostics" IsExpanded="False" Foreground="{DynamicResource MutedTextBrush}">
+                                            <TextBlock x:Name="EconomyDiagnosticsText" Text="Add nodes or load an example to begin." FontSize="11" TextWrapping="Wrap" Margin="4"/>
+                                        </Expander>
                                     </StackPanel>
                                 </Border>
-                                <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10" Padding="8" Background="{DynamicResource OverlayBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" IsHitTestVisible="False">
-                                    <TextBlock x:Name="EconomyDiagnosticsText" Text="Add nodes or load an example to begin." FontSize="11" TextWrapping="Wrap" MaxWidth="420"/>
-                                </Border>
                             </Grid>
-                            <TabControl Grid.Row="2" Margin="0,8,0,0">
+                            <GridSplitter Grid.Row="2" Height="6" HorizontalAlignment="Stretch" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Background="{DynamicResource BorderBrush}" ToolTip="Resize the node graph and analysis panels"/>
+                            <TabControl Grid.Row="3" Margin="0,5,0,0">
                                 <TabItem Header="History">
                                     <Grid Margin="6">
                                         <Grid.RowDefinitions>
