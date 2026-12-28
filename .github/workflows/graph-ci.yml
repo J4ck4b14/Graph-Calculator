@@ -251,7 +251,82 @@ jobs:
               Require(laneA.At(0.5).Y < laneB.At(0.5).Y);
               Require(reverse.Tangent(1).Length > 0);
           });
-          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17 + 7}; failures: {failures}");
+          Check("Resource minimum unit accumulates demand without losing fractions", () => {
+              double carry = 0;
+              for (int i = 0; i < 9; i++) Near(EconomyGranularity.Accrue(0.1, 1, 100, ref carry), 0);
+              Near(EconomyGranularity.Accrue(0.1, 1, 100, ref carry), 1);
+              Near(carry, 0);
+              Near(EconomyGranularity.Whole(12.345, 0.01), 12.34);
+              Near(EconomyGranularity.Whole(12.345, 0), 12.345);
+          });
+          Check("Discrete settlement does not overdraw shared inventory or capacity", () => {
+              var a = Guid.NewGuid(); var b = Guid.NewGuid(); var c = Guid.NewGuid();
+              var first = Guid.NewGuid(); var second = Guid.NewGuid();
+              var intents = new[] {
+                  new EconomyTransferIntent(first, a, b, 0.5, 1, true, true, 1),
+                  new EconomyTransferIntent(second, a, c, 0.5, 1, true, true, 1)
+              };
+              var balance = new Dictionary<Guid,double> {[a]=1,[b]=0,[c]=0};
+              var caps = new Dictionary<Guid,double> {[a]=100,[b]=1,[c]=1};
+              var carry = new Dictionary<Guid,double>();
+              Near(EconomyGranularity.Settle(intents, balance, caps, carry, 0).Sum(), 0);
+              var settled = EconomyGranularity.Settle(intents, balance, caps, carry, 1);
+              Near(settled.Sum(), 1);
+              Require(settled.All(x => x == 0 || x == 1));
+          });
+          EconomySimulationModel GrainModel(double unit, double rate, double delay = 0, double efficiency = 1) {
+              var source = new EconomyNode { Kind = EconomyNodeKind.Source, Resource = "Gold" };
+              var pool = new EconomyNode { Kind = EconomyNodeKind.Pool, Resource = "Gold", InitialAmount = 0, Capacity = 100 };
+              var flow = new EconomyLink { SourceId = source.Id, TargetId = pool.Id, RateExpression = rate.ToString(System.Globalization.CultureInfo.InvariantCulture), Delay = delay, Efficiency = efficiency };
+              return EconomySimulationModel.Capture(new[] {source, pool}, new[] {flow}, Array.Empty<EconomyParameter>(), resourceStyles: new[] {new EconomyResourceStyle { Resource = "Gold", MinimumUnit = unit }});
+          }
+          Check("Discrete headless rate remains independent of small timesteps", () => {
+              var model = GrainModel(1, 0.25);
+              var id = model.Nodes[1].Id;
+              Near(EconomySimulationEngine.Run(model, 3.9, 0.1, 42).FinalAmounts[id], 0);
+              Near(EconomySimulationEngine.Run(model, 8, 0.1, 42).FinalAmounts[id], 2);
+              Near(EconomySimulationEngine.Run(model, 8, 0.07, 42).FinalAmounts[id], 2);
+          });
+          Check("Continuous economies preserve fractional balances", () => {
+              var model = GrainModel(0, 0.25);
+              Near(EconomySimulationEngine.Run(model, 3, 0.1, 42).FinalAmounts[model.Nodes[1].Id], 0.75);
+          });
+          Check("Fractional conversion output accrues until a complete destination unit exists", () => {
+              var model = GrainModel(1, 1, efficiency: 0.5);
+              var id = model.Nodes[1].Id;
+              Near(EconomySimulationEngine.Run(model, 1, 0.1, 42).FinalAmounts[id], 0);
+              Near(EconomySimulationEngine.Run(model, 2, 0.1, 42).FinalAmounts[id], 1);
+          });
+          Check("Delayed discrete resource transfer preserves the unit in transit", () => {
+              var model = GrainModel(1, 1, delay: 0.5);
+              var id = model.Nodes[1].Id;
+              var result = EconomySimulationEngine.Run(model, 1.1, 0.1, 42);
+              Near(result.FinalAmounts[id], 0);
+              Near(result.PendingAmount, 1);
+              Near(EconomySimulationEngine.Run(model, 1.6, 0.1, 42).FinalAmounts[id], 1);
+          });
+          Check("Discrete recipes accrue craft rate and use integral batch ingredients", () => {
+              Near(EconomyGranularity.CraftBatch(new[] {(0.5, 1d), (1d, 1d)}), 2);
+              var input = new EconomyNode { Kind = EconomyNodeKind.Pool, Resource = "Ore", InitialAmount = 10, Capacity = 100 };
+              var output = new EconomyNode { Kind = EconomyNodeKind.Pool, Resource = "Iron", InitialAmount = 0, Capacity = 100 };
+              var recipe = new EconomyRecipe { CraftRateExpression = "1" };
+              recipe.Inputs.Add(new EconomyRecipeItem { NodeId = input.Id, Resource = "Ore", Amount = 0.5 });
+              recipe.Outputs.Add(new EconomyRecipeItem { NodeId = output.Id, Resource = "Iron", Amount = 1 });
+              var model = EconomySimulationModel.Capture(new[]{input,output}, Array.Empty<EconomyLink>(), Array.Empty<EconomyParameter>(), new[]{recipe},
+                  new[]{new EconomyResourceStyle{Resource="Ore", MinimumUnit=1},new EconomyResourceStyle{Resource="Iron", MinimumUnit=1}});
+              var result = EconomySimulationEngine.Run(model, 2, 0.1, 42);
+              Near(result.FinalAmounts[input.Id], 9); Near(result.FinalAmounts[output.Id], 2);
+          });
+          Check("Resource minimum unit and accrual round-trip in saved data", () => {
+              var saved = new EconomyProjectFile();
+              saved.ResourceStyles.Add(new WorkspaceEconomyResourceStyle{Resource="Gold",MinimumUnit=1});
+              saved.Links.Add(new WorkspaceEconomyLink{FractionalDemand=0.25});
+              saved.Recipes.Add(new WorkspaceEconomyRecipe{FractionalDemand=0.5});
+              var restored = System.Text.Json.JsonSerializer.Deserialize<EconomyProjectFile>(System.Text.Json.JsonSerializer.Serialize(saved));
+              Near(restored!.ResourceStyles[0].MinimumUnit, 1); Near(restored.Links[0].FractionalDemand, 0.25); Near(restored.Recipes[0].FractionalDemand, 0.5);
+              Require(NumberFormatting.FormatCompact(150.1997001995) == "150.2");
+          });
+          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17 + 7 + 8}; failures: {failures}");
           return failures == 0 ? 0 : 1;
           '@ | Set-Content (Join-Path $testDir 'Program.cs')
           dotnet run --project (Join-Path $testDir 'Regression.csproj') --configuration Release
