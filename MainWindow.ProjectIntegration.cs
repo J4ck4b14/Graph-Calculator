@@ -590,16 +590,6 @@ namespace GraphCalculator
             if (!_economyPlaying) EconomySimulationStep(ReadEconomyDt(), render: true);
         }
 
-        private void EconomySelectNodeForMultiEdit(EconomyNode node)
-        {
-            bool ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
-            if (!ctrl) _economySelectedNodeIds.Clear();
-            if (ctrl && _economySelectedNodeIds.Contains(node.Id)) _economySelectedNodeIds.Remove(node.Id);
-            else _economySelectedNodeIds.Add(node.Id);
-            _selectedEconomyNode = node;
-            UpdateEconomyInspector();
-        }
-
         private IReadOnlyList<EconomyNode> SelectedEconomyNodes()
         {
             if (_economySelectedNodeIds.Count == 0 && _selectedEconomyNode != null) return [_selectedEconomyNode];
@@ -613,6 +603,7 @@ namespace GraphCalculator
             _economySelectedNodeIds.Clear();
             foreach (EconomyNode node in EconomyNodes.Where(n => !IsEconomyNodeHidden(n))) _economySelectedNodeIds.Add(node.Id);
             _selectedEconomyNode = EconomyNodes.FirstOrDefault(n => _economySelectedNodeIds.Contains(n.Id));
+            _selectedEconomyLink = null; EconomyLinksListBox.SelectedItem = null;
             RenderEconomyDiagram(); UpdateEconomyInspector();
         }
 
@@ -768,42 +759,10 @@ namespace GraphCalculator
 
         private bool IsEconomyNodeHidden(EconomyNode node) => node.SubsystemId is Guid id && EconomySubsystems.FirstOrDefault(g => g.Id == id)?.IsCollapsed == true;
 
-        private bool TryGetEconomyVisualAnchor(EconomyNode node, out double x, out double y, out string visualName)
-        {
-            if (node.SubsystemId is Guid id && EconomySubsystems.FirstOrDefault(g => g.Id == id) is EconomySubsystem group && group.IsCollapsed)
-            {
-                List<EconomyNode> members = EconomyNodes.Where(n => n.SubsystemId == group.Id).ToList();
-                if (members.Count > 0)
-                {
-                    double minX = members.Min(n => n.X), minY = members.Min(n => n.Y);
-                    x = minX + 80; y = minY + 32; visualName = group.Name;
-                    return true;
-                }
-            }
-            x = node.X + 68; y = node.Y + 40; visualName = node.Name;
-            return true;
-        }
-
         private bool EconomyLinkIsInternalToCollapsedSubsystem(EconomyNode source, EconomyNode target)
         {
             if (source.SubsystemId is not Guid a || target.SubsystemId is not Guid b || a != b) return false;
             return EconomySubsystems.FirstOrDefault(g => g.Id == a)?.IsCollapsed == true;
-        }
-
-        private void AddEconomyPorts(EconomyNode node, Brush resourceBrush, double nodeWidth, double nodeHeight)
-        {
-            bool hasInput = EconomyLinks.Any(l => l.TargetId == node.Id) || node.Kind is EconomyNodeKind.Pool or EconomyNodeKind.Converter or EconomyNodeKind.Gate or EconomyNodeKind.Queue or EconomyNodeKind.Register or EconomyNodeKind.Sink;
-            bool hasOutput = EconomyLinks.Any(l => l.SourceId == node.Id) || node.Kind is EconomyNodeKind.Source or EconomyNodeKind.Event or EconomyNodeKind.Pool or EconomyNodeKind.Converter or EconomyNodeKind.Gate or EconomyNodeKind.Queue or EconomyNodeKind.Register or EconomyNodeKind.Action;
-            if (hasInput)
-            {
-                var input = new Ellipse { Width = 10, Height = 10, Fill = Brushes.White, Stroke = resourceBrush, StrokeThickness = 2, IsHitTestVisible = false, ToolTip = "Typed input port" };
-                Canvas.SetLeft(input, node.X - 5); Canvas.SetTop(input, node.Y + nodeHeight / 2 - 5); EconomyCanvas.Children.Add(input);
-            }
-            if (hasOutput)
-            {
-                var output = new Ellipse { Width = 10, Height = 10, Fill = resourceBrush, Stroke = Brushes.White, StrokeThickness = 1.5, IsHitTestVisible = false, ToolTip = "Typed output port" };
-                Canvas.SetLeft(output, node.X + nodeWidth - 5); Canvas.SetTop(output, node.Y + nodeHeight / 2 - 5); EconomyCanvas.Children.Add(output);
-            }
         }
 
         private void DrawEconomySubsystemFrames()
@@ -815,9 +774,9 @@ namespace GraphCalculator
                 double minX = members.Min(n => n.X), minY = members.Min(n => n.Y), maxX = members.Max(n => n.X + 136), maxY = members.Max(n => n.Y + 80);
                 if (group.IsCollapsed)
                 {
-                    var box = new Border { Width = 160, Height = 64, Background = new SolidColorBrush(Color.FromArgb(245, 245, 247, 250)), BorderBrush = Brushes.SlateGray, BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(9), Padding = new Thickness(8), Tag = group };
-                    box.Child = new StackPanel { Children = { new TextBlock { Text = group.Name, FontWeight = FontWeights.SemiBold }, new TextBlock { Text = $"{members.Count} nodes · collapsed", FontSize = 10, Foreground = Brushes.DimGray } } };
-                    Canvas.SetLeft(box, minX); Canvas.SetTop(box, minY); EconomyCanvas.Children.Add(box);
+                    var box = new Border { Width = 160, Height = 64, Background = ThemeBrush("PanelBackgroundBrush", Brushes.White), BorderBrush = ThemeBrush("BorderBrush", Brushes.SlateGray), BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(9), Padding = new Thickness(8), Tag = group, Cursor = Cursors.Hand, ToolTip = "Double-click to expand this subsystem" };
+                    box.Child = new StackPanel { Children = { new TextBlock { Text = group.Name, FontWeight = FontWeights.SemiBold }, new TextBlock { Text = $"{members.Count} nodes · collapsed", FontSize = 10, Foreground = ThemeBrush("MutedTextBrush", Brushes.DimGray) } } };
+                    Canvas.SetLeft(box, minX); Canvas.SetTop(box, minY); Panel.SetZIndex(box, 20); EconomyCanvas.Children.Add(box);
 
                     var memberIds = members.Select(n => n.Id).ToHashSet();
                     var inputs = EconomyLinks.Where(l => memberIds.Contains(l.TargetId) && !memberIds.Contains(l.SourceId))
@@ -828,13 +787,13 @@ namespace GraphCalculator
                     {
                         string resource = inputs[i]!;
                         var port = new Ellipse { Width = 9, Height = 9, Fill = Brushes.White, Stroke = EconomyResourceBrush(resource), StrokeThickness = 2, ToolTip = $"Input: {resource}", IsHitTestVisible = false };
-                        Canvas.SetLeft(port, minX - 4.5); Canvas.SetTop(port, minY + 17 + i * 13); EconomyCanvas.Children.Add(port);
+                        Canvas.SetLeft(port, minX - 4.5); Canvas.SetTop(port, minY + 17 + i * 13); Panel.SetZIndex(port, 30); EconomyCanvas.Children.Add(port);
                     }
                     for (int i = 0; i < outputs.Count; i++)
                     {
                         string resource = outputs[i]!;
                         var port = new Ellipse { Width = 9, Height = 9, Fill = Brushes.White, Stroke = EconomyResourceBrush(resource), StrokeThickness = 2, ToolTip = $"Output: {resource}", IsHitTestVisible = false };
-                        Canvas.SetLeft(port, minX + 155.5); Canvas.SetTop(port, minY + 17 + i * 13); EconomyCanvas.Children.Add(port);
+                        Canvas.SetLeft(port, minX + 155.5); Canvas.SetTop(port, minY + 17 + i * 13); Panel.SetZIndex(port, 30); EconomyCanvas.Children.Add(port);
                     }
                 }
                 else
