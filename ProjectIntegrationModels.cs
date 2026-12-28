@@ -14,7 +14,6 @@ namespace GraphCalculator
         private string _formula = "x";
         private string _description = string.Empty;
         private string _unit = string.Empty;
-        public double MinimumUnit { get; set; }
 
         public Guid Id { get; set; } = Guid.NewGuid();
         public SharedAssetKind Kind { get; set; } = SharedAssetKind.Function;
@@ -69,6 +68,7 @@ namespace GraphCalculator
         public string ColorHex { get => _colorHex; set { _colorHex = string.IsNullOrWhiteSpace(value) ? "#4169E1" : value.Trim(); OnPropertyChanged(); } }
         public string Icon { get => _icon; set { _icon = string.IsNullOrWhiteSpace(value) ? "●" : value.Trim(); OnPropertyChanged(); } }
         public string Unit { get => _unit; set { _unit = value ?? string.Empty; OnPropertyChanged(); } }
+        public double MinimumUnit { get; set; }
         public override string ToString() => Resource;
         public event PropertyChangedEventHandler? PropertyChanged;
         private void OnPropertyChanged([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
