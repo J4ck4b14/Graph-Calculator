@@ -372,7 +372,32 @@ jobs:
           Check("System batch cancellation is propagated", () => {
               using var cts=new CancellationTokenSource();cts.Cancel();try{SystemSimulation.Batch(SystemScenario.Demo(),10,cts.Token);}catch(OperationCanceledException){return;}throw new Exception("Cancelled run completed");
           });
-          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17 + 7 + 8 + 12}; failures: {failures}");
+          Check("Systems graph weighted loot validates and respects discrete units", () => {
+              var model=new SGCompiled(SGExamples.Loot());int hits=0;
+              for(int i=0;i<1500;i++){var r=SGSimulation.Run(model,i);Require(r.Finished&&r.Success);double g=r.State["gold"];Require(g>=0&&g<=10&&g==Math.Floor(g));double items=Enumerable.Range(0,4).Sum(j=>r.State["loot"+j]);Require(items==0||items==1);hits+=(int)items;}Require(hits>35&&hits<130);
+          });
+          Check("Systems graph deterministic random sequences and trace", () => {
+              var model=new SGCompiled(SGExamples.Loot());var a=SGSimulation.Run(model,123,true);var b=SGSimulation.Run(model,123,true);Require(a.State.SequenceEqual(b.State));Require(a.Trace.Select(t=>t.Detail).SequenceEqual(b.Trace.Select(t=>t.Detail)));
+          });
+          Check("Systems graph editable route completes without accounting errors", () => {
+              var model=new SGCompiled(SGExamples.AshenPass());for(int i=0;i<12;i++){var r=SGSimulation.Run(model,i,true);Require(r.Finished&&!r.Status.StartsWith("Error:"));Near(r.Metrics["Accounting error"],0);Require(r.State["gold"]>=0&&r.State["grave"]>=0);Require(r.State["deaths"]<=30);}
+          });
+          Check("Systems graph example JSON round trip", () => {
+              var p=SGExamples.AshenPass();var copy=p.Copy();Require(copy.Graphs.Count==8);var a=SGSimulation.Run(new SGCompiled(p),55);var b=SGSimulation.Run(new SGCompiled(copy),55);Require(a.State.SequenceEqual(b.State));
+          });
+          Check("Systems graph atomic transaction blocks without partial credit", () => {
+              var p=SGExamples.Loot();var gold=p.RootGraph.Nodes.Single(n=>n.Key=="gold");gold.Maximum=0;var source=p.RootGraph.Nodes.Single(n=>n.Name=="Gold reward");var expr=p.RootGraph.Nodes.Single(n=>n.Kind==SGKind.Expression);expr.Formula="1";var fail=new SGNode{Kind=SGKind.Stop,Name="Blocked",Formula="0"};p.RootGraph.Nodes.Add(fail);p.RootGraph.Wires.Add(new(){From=source.Id,To=fail.Id,Port="Blocked"});var r=SGSimulation.Run(new SGCompiled(p),1);Require(r.Finished&&!r.Success&&r.State["gold"]==0);
+          });
+          Check("Systems graph invalid wire is rejected", () => {
+              var p=SGExamples.Loot();p.RootGraph.Wires[0].To="missing";Reject(()=>{_ = new SGCompiled(p);});
+          });
+          Check("Systems graph batch reproducibility and quantiles", () => {
+              var model=new SGCompiled(SGExamples.Loot());var a=SGSimulation.Batch(model,100);var b=SGSimulation.Batch(model,100);Require(a.Success==100&&a.Finished==100);Require(a.Distributions["Gold per defeat"].SequenceEqual(b.Distributions["Gold per defeat"]));var q=a.Metrics["Gold per defeat"];Require(q.Min<=q.P10&&q.P10<=q.Median&&q.Median<=q.P90&&q.P90<=q.Max);
+          });
+          Check("Systems graph cancellation is propagated", () => {
+              using var cts=new CancellationTokenSource();cts.Cancel();try{SGSimulation.Batch(new SGCompiled(SGExamples.Loot()),10,cts.Token);}catch(OperationCanceledException){return;}throw new Exception("Cancelled run completed");
+          });
+          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17 + 7 + 8 + 12 + 8}; failures: {failures}");
           return failures == 0 ? 0 : 1;
           '@ | Set-Content (Join-Path $testDir 'Program.cs')
           dotnet run --project (Join-Path $testDir 'Regression.csproj') --configuration Release
