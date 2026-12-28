@@ -41,9 +41,9 @@ namespace GraphCalculator
         public bool ActionQueued { get => _actionQueued; set { if (_actionQueued == value) return; _actionQueued = value; OnPropertyChanged(); } }
         public double X { get => _x; set { if (Math.Abs(_x - value) < 1e-9) return; _x = value; OnPropertyChanged(); } }
         public double Y { get => _y; set { if (Math.Abs(_y - value) < 1e-9) return; _y = value; OnPropertyChanged(); } }
-        public double InitialAmount { get => _initialAmount; set { if (Math.Abs(_initialAmount - value) < 1e-9) return; _initialAmount = value; OnPropertyChanged(); } }
-        public double Amount { get => _amount; set { if (Math.Abs(_amount - value) < 1e-9) return; _amount = value; OnPropertyChanged(); } }
-        public double Capacity { get => _capacity; set { if (Math.Abs(_capacity - value) < 1e-9) return; _capacity = value; OnPropertyChanged(); } }
+        public double InitialAmount { get => _initialAmount; set { if (_initialAmount == value) return; _initialAmount = value; OnPropertyChanged(); } }
+        public double Amount { get => _amount; set { if (_amount == value) return; _amount = value; OnPropertyChanged(); } }
+        public double Capacity { get => _capacity; set { if (_capacity == value) return; _capacity = value; OnPropertyChanged(); } }
 
         public bool IsStorage => StoresAmount(Kind);
         public bool IsGenerator => Generates(Kind);
@@ -75,6 +75,8 @@ namespace GraphCalculator
         public Guid Id { get; set; } = Guid.NewGuid();
         public Guid SourceId { get; set; }
         public Guid TargetId { get; set; }
+        // Accrued sub-unit transfer demand, not spendable stock.
+        public double FractionalDemand { get; set; }
 
         public string RateExpression { get => _rateExpression; set { if (_rateExpression == value) return; _rateExpression = value; OnPropertyChanged(); OnPropertyChanged(nameof(Display)); } }
         public string ConditionExpression { get => _conditionExpression; set { string next = string.IsNullOrWhiteSpace(value) ? "1" : value; if (_conditionExpression == next) return; _conditionExpression = next; OnPropertyChanged(); } }

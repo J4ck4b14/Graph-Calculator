@@ -14,6 +14,7 @@ namespace GraphCalculator
         private string _formula = "x";
         private string _description = string.Empty;
         private string _unit = string.Empty;
+        public double MinimumUnit { get; set; }
 
         public Guid Id { get; set; } = Guid.NewGuid();
         public SharedAssetKind Kind { get; set; } = SharedAssetKind.Function;
@@ -80,6 +81,7 @@ namespace GraphCalculator
         private bool _isEnabled = true;
         public Guid Id { get; set; } = Guid.NewGuid();
         public Guid ConverterNodeId { get; set; }
+        public double FractionalDemand { get; set; }
         public string Name { get => _name; set { _name = string.IsNullOrWhiteSpace(value) ? "Recipe" : value.Trim(); OnPropertyChanged(); } }
         public string CraftRateExpression { get => _craftRateExpression; set { _craftRateExpression = string.IsNullOrWhiteSpace(value) ? "1" : value; OnPropertyChanged(); } }
         public bool IsEnabled { get => _isEnabled; set { if (_isEnabled == value) return; _isEnabled = value; OnPropertyChanged(); } }

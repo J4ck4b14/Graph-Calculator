@@ -1821,6 +1821,7 @@ namespace GraphCalculator
                 EconomyPredictionRunsTextBox.Text = Math.Max(1, workspace.EconomyPredictionRuns).ToString(CultureInfo.InvariantCulture);
                 EconomyPredictionHorizonTextBox.Text = (workspace.EconomyPredictionHorizon > 0 ? workspace.EconomyPredictionHorizon : 30).ToString("G6", CultureInfo.InvariantCulture);
             
+                foreach (WorkspaceEconomyResourceStyle source in (workspace.EconomyResourceStyles ?? []).GroupBy(r => r.Resource, StringComparer.OrdinalIgnoreCase).Select(g => g.Last())) EconomyResourceStyles.Add(FromWorkspaceResourceStyle(source));
                 foreach (WorkspaceEconomyNode source in workspace.EconomyNodes ?? []) EconomyNodes.Add(FromWorkspaceEconomyNode(source));
                 foreach (WorkspaceEconomyLink source in workspace.EconomyLinks ?? []) EconomyLinks.Add(FromWorkspaceEconomyLink(source));
                 SyncEconomyParameters();
@@ -1838,7 +1839,6 @@ namespace GraphCalculator
                     EconomyTargets.Add(new EconomyTarget { NodeId = source.NodeId, NodeName = source.NodeName, Minimum = source.Minimum, Maximum = source.Maximum, Weight = source.Weight });
                 foreach (WorkspaceEconomySubsystem source in workspace.EconomySubsystems ?? []) EconomySubsystems.Add(FromWorkspaceSubsystem(source));
                 foreach (WorkspaceEconomyRecipe source in workspace.EconomyRecipes ?? []) EconomyRecipes.Add(FromWorkspaceRecipe(source));
-                foreach (WorkspaceEconomyResourceStyle source in workspace.EconomyResourceStyles ?? []) EconomyResourceStyles.Add(FromWorkspaceResourceStyle(source));
                 if (EconomyScenarios.Count > 0) EconomyScenarioComboBox.SelectedIndex = 0;
                 if (EconomyCohorts.Count > 0) EconomyCohortComboBox.SelectedIndex = 0;
                 if (EconomyNodes.Count > 0) EconomyTargetNodeComboBox.SelectedIndex = 0;

@@ -2625,6 +2625,12 @@ level,xp_required
 
 The importer expects two numeric columns; header/non-numeric rows are ignored. The result becomes a callable interpolated asset. This is useful for XP tables, price tables, drop-rate curves and any other data that is easier to own in a spreadsheet but useful inside simulation expressions.
 
+## Resource minimum units
+
+In **Resource settings**, select a resource and set **Minimum unit** to 0 for continuous quantities, 1 for whole coins/items, or e.g. 0.01 for hundredths. The setting is resource-wide, persisted in project/workspace files, and used by live simulation, prediction and balance search. Existing files default to continuous mode.
+
+Rates stay fractional-per-second: sub-unit demand accumulates per flow, and only full source units can leave a discrete resource. Incoming fractional conversion credits are not spendable until enough accumulates at the destination. Blocked whole demands are not queued indefinitely. Recipes with discrete resources run in atomic whole-unit batches; the audit warns if ingredient ratios cannot produce a supported batch. Charts and CSV export settled amounts; unsatisfied fractional credits remain in the saved internal state. Compact labels round for readability independently of the calculation.
+
 ## Economy canvas editing
 
 The Economy Designer is a pannable graph workspace. Its camera never alters saved node positions or the simulation.

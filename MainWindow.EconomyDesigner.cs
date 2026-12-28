@@ -567,7 +567,17 @@ namespace GraphCalculator
 
         private void OpenEconomyCanvasMenu(Point world)
         {
-            var menu = new ContextMenu { PlacementTarget = EconomyViewport, Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint };
+            var menu = new ContextMenu
+            {
+                PlacementTarget = EconomyViewport,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint,
+                Style = (Style)FindResource(typeof(ContextMenu))
+            };
+            foreach (string key in new[] { "PanelBackgroundBrush", "TextBrush", "MutedTextBrush", "BorderBrush",
+                "HoverBackgroundBrush", "SelectedBackgroundBrush", "DisabledTextBrush" })
+                menu.Resources[key] = Resources[key];
+            menu.Resources[typeof(MenuItem)] = FindResource(typeof(MenuItem));
+            menu.Resources[typeof(Separator)] = FindResource("EconomyMenuSeparatorStyle");
             foreach (EconomyNodeKind kind in Enum.GetValues<EconomyNodeKind>())
             {
                 var item = new MenuItem { Header = $"Add {kind}" };
@@ -813,10 +823,10 @@ namespace GraphCalculator
             var vars = EconomyParameters.ToDictionary(p => p.Name, p => p.Value, StringComparer.OrdinalIgnoreCase);
             vars["t"] = vars["time"] = time;
             vars["dt"] = dt;
-            vars["source"] = source.Amount;
-            vars["target"] = target.Amount;
-            vars["sourcecap"] = double.IsFinite(source.Capacity) ? source.Capacity : 1e12;
-            vars["targetcap"] = double.IsFinite(target.Capacity) ? target.Capacity : 1e12;
+            vars["source"] = EconomyAvailable(source);
+            vars["target"] = EconomyAvailable(target);
+            vars["sourcecap"] = double.IsFinite(source.Capacity) ? EconomyGranularity.Whole(source.Capacity, EconomyMinimumUnit(source.Resource)) : 1e12;
+            vars["targetcap"] = double.IsFinite(target.Capacity) ? EconomyGranularity.Whole(target.Capacity, EconomyMinimumUnit(target.Resource)) : 1e12;
             vars["rand"] = random.NextDouble();
             vars["gauss"] = random.NextNormal();
             vars["run"] = 0;
@@ -897,7 +907,8 @@ namespace GraphCalculator
             _economyPendingTransfers.Clear();
             _economyNextActivation.Clear();
             ResetEconomyRandomStreams();
-            foreach (EconomyLink link in EconomyLinks) _economyNextActivation[link.Id] = Math.Max(0, link.StartTime);
+            foreach (EconomyLink link in EconomyLinks) { _economyNextActivation[link.Id] = Math.Max(0, link.StartTime); link.FractionalDemand = 0; }
+            foreach (EconomyRecipe recipe in EconomyRecipes) recipe.FractionalDemand = 0;
             foreach (EconomyNode node in EconomyNodes)
                 node.Amount = node.IsStorage ? Math.Clamp(node.InitialAmount, 0, node.Capacity) : 0;
             RecordEconomyHistory();
@@ -935,8 +946,8 @@ namespace GraphCalculator
                         try
                         {
                             Dictionary<string, double> vars = BuildEconomyVariables(source, target, span, eventTime, random);
-                            vars["source"] = snapshot[source.Id];
-                            vars["target"] = snapshot[target.Id];
+                            vars["source"] = EconomyGranularity.Whole(snapshot[source.Id], EconomyMinimumUnit(source.Resource));
+                            vars["target"] = EconomyGranularity.Whole(snapshot[target.Id], EconomyMinimumUnit(target.Resource));
 
                             double condition = link.CompiledCondition!.Evaluate(vars);
                             if (!double.IsFinite(condition) || condition <= 0)
@@ -995,8 +1006,8 @@ namespace GraphCalculator
                         double effectiveRate = requestedThisStep / Math.Max(dt, 1e-12);
                         _economyLastFlowRates[link.Id] = effectiveRate;
                         link.Status = link.Delay > 0
-                            ? $"{NumberFormatting.Format(effectiveRate)} / s · +{NumberFormatting.Format(link.Delay)}s"
-                            : $"{NumberFormatting.Format(effectiveRate)} / s";
+                            ? $"{NumberFormatting.FormatCompact(effectiveRate)} / s · +{NumberFormatting.Format(link.Delay)}s"
+                            : $"{NumberFormatting.FormatCompact(effectiveRate)} / s";
                     }
                     else if (!link.Status.StartsWith("Runtime:", StringComparison.Ordinal))
                     {
@@ -1009,7 +1020,7 @@ namespace GraphCalculator
                 foreach (var group in proposals.Where(p => p.source.IsStorage).GroupBy(p => p.source.Id))
                 {
                     double total = group.Sum(p => p.requested);
-                    double available = snapshot[group.Key];
+                    double available = EconomyGranularity.Whole(snapshot[group.Key], EconomyMinimumUnit(group.First().source.Resource));
                     if (total <= available || total <= 1e-12) continue;
                     double scale = available / total;
                     for (int i = 0; i < proposals.Count; i++)
@@ -1034,6 +1045,21 @@ namespace GraphCalculator
                         }
                 }
 
+                var intents = proposals.Select(p => new EconomyTransferIntent(p.link.Id, p.source.Id, p.target.Id,
+                    p.requested, p.link.Efficiency, p.source.IsStorage, p.link.Delay <= 1e-9 && p.target.IsStorage,
+                    EconomyMinimumUnit(p.source.Resource))).ToList();
+                if (intents.Any(p => p.MinimumUnit > 0))
+                {
+                    var carries = EconomyLinks.ToDictionary(l => l.Id, l => l.FractionalDemand);
+                    double[] accepted = EconomyGranularity.Settle(intents, snapshot, EconomyNodes.ToDictionary(n => n.Id, n => n.Capacity), carries, EconomyGranularity.Rotation(stepEnd));
+                    for (int i = 0; i < proposals.Count; i++)
+                    {
+                        var p = proposals[i];
+                        proposals[i] = (p.link, p.source, p.target, accepted[i], p.dueTime);
+                    }
+                    foreach (EconomyLink link in EconomyLinks) link.FractionalDemand = carries.GetValueOrDefault(link.Id);
+                }
+
                 foreach (EconomyLink link in EconomyLinks.Where(l => l.IsEnabled))
                 {
                     if (!requestedByLink.TryGetValue(link.Id, out double rawRequested)) continue;
@@ -1041,9 +1067,9 @@ namespace GraphCalculator
                     double rawRate = rawRequested / Math.Max(dt, 1e-12);
                     double actualRate = actualRequested / Math.Max(dt, 1e-12);
                     _economyLastFlowRates[link.Id] = actualRate;
-                    string limited = actualRate + 1e-9 < rawRate ? $" · limited from {NumberFormatting.Format(rawRate)}/s" : string.Empty;
+                    string limited = actualRate + 1e-9 < rawRate ? $" · limited from {NumberFormatting.FormatCompact(rawRate)}/s" : string.Empty;
                     string delay = link.Delay > 0 ? $" · +{NumberFormatting.Format(link.Delay)}s" : string.Empty;
-                    link.Status = $"{NumberFormatting.Format(actualRate)} / s{limited}{delay}";
+                    link.Status = $"{NumberFormatting.FormatCompact(actualRate)} / s{limited}{delay}";
                 }
 
                 foreach (var group in proposals.GroupBy(p => p.link.Id))
@@ -1062,6 +1088,7 @@ namespace GraphCalculator
                 foreach (var p in proposals)
                 {
                     double taken = p.requested;
+                    if (taken <= 0) continue;
                     double delivered = taken * p.link.Efficiency;
                     if (p.source.IsStorage) delta[p.source.Id] -= taken;
                     else if (p.source.IsGenerator) delta[p.source.Id] += taken;
@@ -1195,6 +1222,19 @@ namespace GraphCalculator
             VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false
         };
 
+        private string FormatEconomyAmount(double value, string resource)
+        {
+            double unit = EconomyMinimumUnit(resource);
+            double whole = EconomyGranularity.Whole(value, unit);
+            int decimals = 3;
+            if (unit > 0)
+            {
+                decimals = 0;
+                while (decimals < 9 && Math.Abs(unit * Math.Pow(10, decimals) - Math.Round(unit * Math.Pow(10, decimals))) > 1e-7) decimals++;
+            }
+            return NumberFormatting.FormatCompact(whole, decimals);
+        }
+
         private void RenderEconomyDiagram()
         {
             if (!IsLoaded || EconomyCanvas == null || _workspaceMode != WorkspaceMode.EconomyDesigner) return;
@@ -1228,7 +1268,7 @@ namespace GraphCalculator
 
                 // Show readable compact labels when zoomed in; keep the complete route and rules in the tooltip.
                 if (!selected && zoom < 0.55) continue;
-                string rate = _economyLastFlowRates.ContainsKey(link.Id) ? NumberFormatting.Format(actualRate) + "/s" : link.RateExpression;
+                string rate = _economyLastFlowRates.ContainsKey(link.Id) ? NumberFormatting.FormatCompact(actualRate) + "/s" : link.RateExpression;
                 string resource = conversionFlow ? $"{source.Resource} → {target.Resource}" : source.Resource;
                 string timing = link.Interval > 0 ? $" · every {NumberFormatting.Format(link.Interval)}s" : string.Empty;
                 string chance = link.Chance < 0.999999 ? $" · {NumberFormatting.Format(link.Chance * 100)}%" : string.Empty;
@@ -1267,8 +1307,11 @@ namespace GraphCalculator
                     _ => "Stored"
                 };
                 string amount = node.Kind == EconomyNodeKind.Action ? caption : double.IsFinite(node.Capacity)
-                    ? $"{NumberFormatting.Format(node.Amount)} / {NumberFormatting.Format(node.Capacity)}"
-                    : NumberFormatting.Format(node.Amount);
+                    ? $"{FormatEconomyAmount(node.Amount, node.Resource)} / {FormatEconomyAmount(node.Capacity, node.Resource)}"
+                    : FormatEconomyAmount(node.Amount, node.Resource);
+                double unit = EconomyMinimumUnit(node.Resource);
+                double credit = Math.Max(0, node.Amount - EconomyAvailable(node));
+                string accrued = unit > 0 && credit > 1e-10 ? $"\nAccrued credit (not yet spendable): {NumberFormatting.FormatCompact(credit, 6)}" : string.Empty;
                 bool selected = ReferenceEquals(node, _selectedEconomyNode) || _economySelectedNodeIds.Contains(node.Id);
                 bool hover = ReferenceEquals(node, _economyWireHover);
                 Brush outline = hover ? (EconomyWireIsValid(node) ? Brushes.MediumSeaGreen : Brushes.IndianRed)
@@ -1279,7 +1322,7 @@ namespace GraphCalculator
                     Background = ThemeBrush("PanelBackgroundBrush", Brushes.White), BorderBrush = outline,
                     BorderThickness = new Thickness(selected || hover ? 2 : 1), CornerRadius = new CornerRadius(7),
                     Padding = new Thickness(8, 5, 8, 4), Cursor = Cursors.SizeAll,
-                    ToolTip = $"{node.Name}\n{node.Kind} · {node.Resource}\n{caption}: {amount}\n{node.Notes}".Trim()
+                    ToolTip = $"{node.Name}\n{node.Kind} · {node.Resource}\n{caption}: {amount}{accrued}\n{node.Notes}".Trim()
                 };
                 var stack = new StackPanel();
                 if (zoom < 0.55 && !selected && !hover)
@@ -1595,7 +1638,7 @@ namespace GraphCalculator
             List<EconomyNode> series = EconomyNodes.Where(n => _economyHistoryVisibleSeries.Contains(n.Id)).ToList();
             if (series.Count == 0)
             {
-                var empty = new TextBlock { Text = "Select one or more history series above.", Foreground = Brushes.Gray, FontSize = 11 };
+                var empty = new TextBlock { Text = "Select one or more history series above.", Foreground = ThemeBrush("MutedTextBrush", Brushes.Gray), FontSize = 11 };
                 Canvas.SetLeft(empty, 18); Canvas.SetTop(empty, 16); EconomyChartCanvas.Children.Add(empty);
                 return;
             }
@@ -1618,7 +1661,8 @@ namespace GraphCalculator
                 maxY = 1;
                 foreach (EconomyNode node in series)
                 {
-                    double observed = frames.Max(h => h.Amounts.TryGetValue(node.Id, out double v) ? v : 0);
+                    double unit = EconomyMinimumUnit(node.Resource);
+                    double observed = frames.Max(h => EconomyGranularity.Whole(h.Amounts.TryGetValue(node.Id, out double v) ? v : 0, unit));
                     maxY = Math.Max(maxY, observed);
                     if (EconomyHistoryCapacityCheckBox?.IsChecked == true && node.IsStorage && double.IsFinite(node.Capacity))
                         maxY = Math.Max(maxY, node.Capacity);
@@ -1633,17 +1677,17 @@ namespace GraphCalculator
             for (int i = 0; i <= 4; i++)
             {
                 double y = top + plotH * i / 4.0;
-                EconomyChartCanvas.Children.Add(new Line { X1 = left, X2 = left + plotW, Y1 = y, Y2 = y, Stroke = new SolidColorBrush(Color.FromRgb(235, 237, 241)), StrokeThickness = 1 });
+                EconomyChartCanvas.Children.Add(new Line { X1 = left, X2 = left + plotW, Y1 = y, Y2 = y, Stroke = ThemeBrush("GridLineBrush", Brushes.LightGray), StrokeThickness = 1 });
                 double value = maxY * (1 - i / 4.0);
-                var label = new TextBlock { Text = NumberFormatting.Format(value), FontSize = 9, Foreground = Brushes.Gray };
+                var label = new TextBlock { Text = NumberFormatting.FormatCompact(value), FontSize = 9, Foreground = ThemeBrush("MutedTextBrush", Brushes.Gray) };
                 Canvas.SetLeft(label, 3); Canvas.SetTop(label, y - 7); EconomyChartCanvas.Children.Add(label);
             }
             for (int i = 0; i <= 4; i++)
             {
                 double x = left + plotW * i / 4.0;
-                EconomyChartCanvas.Children.Add(new Line { X1 = x, X2 = x, Y1 = top, Y2 = top + plotH, Stroke = new SolidColorBrush(Color.FromRgb(244, 245, 247)), StrokeThickness = 1 });
+                EconomyChartCanvas.Children.Add(new Line { X1 = x, X2 = x, Y1 = top, Y2 = top + plotH, Stroke = ThemeBrush("GridLineBrush", Brushes.LightGray), StrokeThickness = 1 });
                 double time = minT + (maxT - minT) * i / 4.0;
-                var label = new TextBlock { Text = $"{NumberFormatting.Format(time)}s", FontSize = 9, Foreground = Brushes.Gray };
+                var label = new TextBlock { Text = $"{NumberFormatting.FormatCompact(time)}s", FontSize = 9, Foreground = ThemeBrush("MutedTextBrush", Brushes.Gray) };
                 Canvas.SetLeft(label, Math.Clamp(x - 12, left, left + plotW - 25)); Canvas.SetTop(label, top + plotH + 4); EconomyChartCanvas.Children.Add(label);
             }
 
@@ -1655,11 +1699,13 @@ namespace GraphCalculator
                 if (series.Take(index).Any(n => n.Resource.Equals(node.Resource, StringComparison.OrdinalIgnoreCase)))
                     line.StrokeDashArray = new DoubleCollection { 5, 2 + (index % 3) * 2 };
 
+                double unit = EconomyMinimumUnit(node.Resource);
                 foreach (EconomyHistoryPoint frame in frames)
                 {
                     if (!frame.Amounts.TryGetValue(node.Id, out double amount)) continue;
                     double x = left + (frame.Time - minT) / (maxT - minT) * plotW;
-                    double y = top + plotH - Math.Clamp(amount / maxY, 0, 1) * plotH;
+                    double y = top + plotH - Math.Clamp(EconomyGranularity.Whole(amount, unit) / maxY, 0, 1) * plotH;
+                    if (unit > 0 && line.Points.Count > 0) line.Points.Add(new Point(x, line.Points[^1].Y));
                     line.Points.Add(new Point(x, y));
                 }
                 EconomyChartCanvas.Children.Add(line);
@@ -1678,10 +1724,10 @@ namespace GraphCalculator
 
             var rangeLabel = new TextBlock
             {
-                Text = $"{series.Count} series · t {NumberFormatting.Format(minT)}–{NumberFormatting.Format(maxT)} s · Y 0–{NumberFormatting.Format(maxY)}",
+                Text = $"{series.Count} series · t {NumberFormatting.FormatCompact(minT)}–{NumberFormatting.FormatCompact(maxT)} s · Y 0–{NumberFormatting.FormatCompact(maxY)}",
                 FontSize = 9.5,
-                Foreground = Brushes.DimGray,
-                Background = new SolidColorBrush(Color.FromArgb(220, 255, 255, 255)),
+                Foreground = ThemeBrush("MutedTextBrush", Brushes.DimGray),
+                Background = ThemeBrush("PanelBackgroundBrush", Brushes.White),
                 Padding = new Thickness(3, 1, 3, 1)
             };
             Canvas.SetLeft(rangeLabel, left + 4); Canvas.SetTop(rangeLabel, top + 3); EconomyChartCanvas.Children.Add(rangeLabel);
@@ -1697,14 +1743,14 @@ namespace GraphCalculator
             }
 
             List<EconomyNode> storage = EconomyNodes.Where(n => n.IsStorage).ToList();
-            double stored = storage.Sum(n => n.Amount);
-            double generated = EconomyNodes.Where(n => n.IsGenerator).Sum(n => n.Amount);
-            double consumed = EconomyNodes.Where(n => n.Kind == EconomyNodeKind.Sink).Sum(n => n.Amount);
+            double stored = storage.Sum(EconomyAvailable);
+            double generated = EconomyNodes.Where(n => n.IsGenerator).Sum(EconomyAvailable);
+            double consumed = EconomyNodes.Where(n => n.Kind == EconomyNodeKind.Sink).Sum(EconomyAvailable);
             var warnings = new List<string>();
             foreach (EconomyNode pool in storage)
             {
                 double fill = pool.Capacity > 0 && double.IsFinite(pool.Capacity) ? pool.Amount / pool.Capacity : 0;
-                if (_economyTime > 0.5 && pool.Amount <= 1e-6) warnings.Add($"{pool.Name} is starved");
+                if (_economyTime > 0.5 && EconomyAvailable(pool) <= 1e-6) warnings.Add($"{pool.Name} is starved");
                 else if (fill > 0.97) warnings.Add($"{pool.Name} is capacity-bound");
             }
 
@@ -1726,7 +1772,7 @@ namespace GraphCalculator
             }
 
             string resources = string.Join("   ", storage.GroupBy(n => n.Resource, StringComparer.OrdinalIgnoreCase)
-                .Select(g => $"{g.Key} {NumberFormatting.Format(g.Sum(n => n.Amount))}"));
+                .Select(g => $"{g.Key} {NumberFormatting.FormatCompact(g.Sum(EconomyAvailable))}"));
             List<string> audit = BuildEconomyModelAudit();
             string health = warnings.Count == 0 ? "No obvious runtime bottleneck in the current window." : string.Join(" · ", warnings.Distinct());
             string modelHealth = audit.Count == 0
@@ -1735,7 +1781,7 @@ namespace GraphCalculator
             string pending = _economyPendingTransfers.Count > 0
                 ? $"   In transit {_economyPendingTransfers.Count} ({NumberFormatting.Format(_economyPendingTransfers.Sum(t => t.Amount))})"
                 : string.Empty;
-            EconomyDiagnosticsText.Text = $"Stored {NumberFormatting.Format(stored)}   Generated {NumberFormatting.Format(generated)}   Sunk {NumberFormatting.Format(consumed)}{pending}\n{resources}\n{health}\n{modelHealth}";
+            EconomyDiagnosticsText.Text = $"Stored {NumberFormatting.FormatCompact(stored)}   Generated {NumberFormatting.FormatCompact(generated)}   Sunk {NumberFormatting.FormatCompact(consumed)}{pending}\n{resources}\n{health}\n{modelHealth}";
         }
         private void LoadEconomyExampleButton_Click(object sender, RoutedEventArgs e)
         {
@@ -1932,7 +1978,7 @@ namespace GraphCalculator
                 csv.Append(frame.Time.ToString("G17", CultureInfo.InvariantCulture));
                 foreach (EconomyNode pool in pools)
                 {
-                    double amount = frame.Amounts.TryGetValue(pool.Id, out double value) ? value : 0;
+                    double amount = EconomyGranularity.Whole(frame.Amounts.TryGetValue(pool.Id, out double value) ? value : 0, EconomyMinimumUnit(pool.Resource));
                     csv.Append(',').Append(amount.ToString("G17", CultureInfo.InvariantCulture));
                 }
                 csv.AppendLine();

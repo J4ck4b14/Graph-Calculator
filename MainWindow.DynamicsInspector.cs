@@ -73,7 +73,11 @@ namespace GraphCalculator
 
             TrySetImmersiveDarkTitleBar(dark);
             RedrawDynamicsTimeSeries();
-            if (IsLoaded) ScheduleRender(0);
+            if (IsLoaded)
+            {
+                ScheduleRender(0);
+                if (_workspaceMode == WorkspaceMode.EconomyDesigner) { UpdateEconomyCamera(); RenderEconomyDiagram(); RenderEconomyChart(); }
+            }
         }
 
         private void SetThemeBrush(string key, string color)
