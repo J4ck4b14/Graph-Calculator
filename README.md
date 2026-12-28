@@ -2633,6 +2633,7 @@ The Economy Designer is a pannable graph workspace. Its camera never alters save
 - Drag empty space, middle-drag, or hold Space and drag to pan. Nodes can be placed in negative as well as positive world coordinates.
 - Right-click the canvas to create a node at the cursor. The sidebar add buttons place new nodes near the center of the visible region, avoiding existing cards when possible.
 - Drag from either port to create a connection; release on a compatible opposite port or node body. Connections use the same curved path for hit-testing, direction indicators and actual transferred-resource packets. Low zoom hides unselected wire labels to reduce clutter.
+- Each node type has a distinct geometric symbol, independent of resource colour. Below 55% zoom the canvas switches to an overview with prominent symbols and node names; selecting a node restores its detailed card.
 - Drag a node or selected group to reposition it. Ctrl+click toggles multi-selection. Delete removes the selected nodes or flow when the canvas has keyboard focus. Escape cancels a connection or restores nodes during a drag.
 - Drag the separator below the graph to allocate more room to the diagram or the analysis tabs. Diagnostics can expand below the graph.
 
