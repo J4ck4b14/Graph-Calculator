@@ -245,7 +245,7 @@ Add:
 
 Set all three resources to `Gold`.
 
-Enable **Connect** and connect:
+Drag from the right-side output port to the left-side input port of the next node:
 
 ```text
 Source → Pool → Sink
@@ -1013,13 +1013,12 @@ That is the basic idea behind the entire Economy Designer. The advanced tools an
 
 ## Creating a connection
 
-1. Press **Connect**.
-2. Click the origin node.
-3. Click the destination node.
-4. Select the newly created flow in the Flows list.
-5. Edit its Rate and any timing/probability settings.
+1. Press and hold the output port on a node (the right-hand socket).
+2. Drag the preview wire to the input port or body of the receiving node. Green highlights a valid drop; red means the connection cannot be made.
+3. Release to create and select the flow. Edit its Rate and timing/probability settings in the flow inspector. You can also drag from an input to an output.
+4. Press Escape or release over empty space to cancel. Click an existing wire or label to select it.
 
-Sources and Events cannot be flow targets. Sinks cannot start resource flows.
+Sources, Events and Actions emit resources but do not expose input ports; Sinks receive resources but cannot emit them. Self-connections are rejected. Cross-resource conversion and parallel flows remain supported.
 
 ## Formula-driven flows
 
@@ -1051,7 +1050,7 @@ Every distinct resource name gets a stable colour.
 
 Common resources have familiar fixed colours where useful; arbitrary custom names receive a deterministic palette colour based on their name.
 
-The legend in the upper-left corner of the economy canvas shows the current mapping.
+The compact legend below the economy canvas shows the current mapping, without covering the graph.
 
 Node cards have a coloured strip representing their resource.
 
@@ -2628,7 +2627,16 @@ The importer expects two numeric columns; header/non-numeric rows are ignored. T
 
 ## Economy canvas editing
 
-The Economy Designer canvas supports Ctrl+click multi-selection plus common layout operations:
+The Economy Designer is a pannable graph workspace. Its camera never alters saved node positions or the simulation.
+
+- Scroll the wheel to zoom around the cursor (15–400%); the toolbar also has zoom in/out, 100% and **Fit all** (`F`).
+- Drag empty space, middle-drag, or hold Space and drag to pan. Nodes can be placed in negative as well as positive world coordinates.
+- Right-click the canvas to create a node at the cursor. The sidebar add buttons place new nodes near the center of the visible region, avoiding existing cards when possible.
+- Drag from either port to create a connection; release on a compatible opposite port or node body. Connections use the same curved path for hit-testing, direction indicators and actual transferred-resource packets. Low zoom hides unselected wire labels to reduce clutter.
+- Drag a node or selected group to reposition it. Ctrl+click toggles multi-selection. Delete removes the selected nodes or flow when the canvas has keyboard focus. Escape cancels a connection or restores nodes during a drag.
+- Drag the separator below the graph to allocate more room to the diagram or the analysis tabs. Diagnostics can expand below the graph.
+
+Other layout operations:
 
 - Group into a subsystem;
 - Collapse/expand subsystem;
@@ -2640,7 +2648,7 @@ The Economy Designer canvas supports Ctrl+click multi-selection plus common layo
 - Snap to a configurable grid;
 - Delete the whole selected set.
 
-A collapsed subsystem behaves as a visual abstraction of its member nodes. Internal links disappear, while flows crossing the subsystem boundary remain visible and connect to the collapsed group. Typed coloured ports summarize resources entering and leaving the subsystem.
+A collapsed subsystem behaves as a visual abstraction of its member nodes. Internal links disappear, while flows crossing the subsystem boundary remain visible and connect to the collapsed group. Typed coloured ports summarize resources entering and leaving the subsystem. Double-click the collapsed group to expand it before connecting individual member nodes.
 
 Subsystems are deliberately organisational. Collapsing one does not replace its internal simulation with a different approximation.
 
