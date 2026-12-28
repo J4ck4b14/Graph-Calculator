@@ -1163,6 +1163,38 @@ namespace GraphCalculator
             return EconomyWireCurve.Create(EconomyLinkEndpoint(source, target, true), EconomyLinkEndpoint(target, source, false), lane);
         }
 
+        // Semantic symbols are separate from resource colours. At overview zoom the
+        // symbol becomes the main visual, while the card retains its ports and hit area.
+        private static readonly IReadOnlyDictionary<EconomyNodeKind, Geometry> EconomyNodeSymbols =
+            new Dictionary<EconomyNodeKind, Geometry>
+            {
+                [EconomyNodeKind.Source] = EconomySymbol("M 12,1 A 11,11 0 1 1 12,23 A 11,11 0 1 1 12,1 Z M 12,6 L 12,18 M 6,12 L 18,12"),
+                [EconomyNodeKind.Event] = EconomySymbol("M 13,1 L 3,14 L 10,14 L 8,23 L 21,9 L 14,9 Z"),
+                [EconomyNodeKind.Pool] = EconomySymbol("M 2,6 A 10,4 0 0 1 22,6 L 22,18 A 10,4 0 0 1 2,18 Z M 2,6 A 10,4 0 0 0 22,6 M 2,14 A 10,4 0 0 0 22,14"),
+                [EconomyNodeKind.Gate] = EconomySymbol("M 12,1 L 23,12 L 12,23 L 1,12 Z M 12,7 L 12,17 M 7,12 L 17,12"),
+                [EconomyNodeKind.Queue] = EconomySymbol("M 2,3 H 22 V 7 H 2 Z M 2,10 H 22 V 14 H 2 Z M 2,17 H 22 V 21 H 2 Z"),
+                [EconomyNodeKind.Register] = EconomySymbol("M 4,1 H 15 L 21,7 V 23 H 4 Z M 15,1 V 7 H 21 M 8,12 H 17 M 8,17 H 17"),
+                [EconomyNodeKind.Converter] = EconomySymbol("M 2,7 H 21 M 16,2 L 21,7 L 16,12 M 22,17 H 3 M 8,12 L 3,17 L 8,22"),
+                [EconomyNodeKind.Action] = EconomySymbol("M 6,2 H 18 L 23,12 L 18,22 H 6 L 1,12 Z M 9,7 L 17,12 L 9,17 Z"),
+                [EconomyNodeKind.Sink] = EconomySymbol("M 3,3 H 21 L 15,12 V 18 L 9,21 V 12 Z")
+            };
+
+        private static Geometry EconomySymbol(string path)
+        {
+            Geometry geometry = Geometry.Parse(path);
+            geometry.Freeze();
+            return geometry;
+        }
+
+        private static System.Windows.Shapes.Path CreateEconomyNodeSymbol(EconomyNodeKind kind, Brush brush, double size) => new()
+        {
+            Data = EconomyNodeSymbols.TryGetValue(kind, out Geometry? geometry) ? geometry : EconomyNodeSymbols[EconomyNodeKind.Pool],
+            Width = size, Height = size, Stretch = Stretch.Uniform,
+            Stroke = brush, StrokeThickness = size >= 40 ? 2.4 : 1.65,
+            StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false
+        };
+
         private void RenderEconomyDiagram()
         {
             if (!IsLoaded || EconomyCanvas == null || _workspaceMode != WorkspaceMode.EconomyDesigner) return;
@@ -1250,18 +1282,29 @@ namespace GraphCalculator
                     ToolTip = $"{node.Name}\n{node.Kind} · {node.Resource}\n{caption}: {amount}\n{node.Notes}".Trim()
                 };
                 var stack = new StackPanel();
-                var kindLine = new DockPanel { LastChildFill = true };
-                var badge = new Border { Width = 7, Height = 7, CornerRadius = new CornerRadius(2), Background = kindBrush, Margin = new Thickness(0, 0, 5, 0) };
-                DockPanel.SetDock(badge, Dock.Left); kindLine.Children.Add(badge);
-                kindLine.Children.Add(new TextBlock { Text = $"{node.Kind} · {node.Resource}", FontSize = 10, Foreground = muted, TextTrimming = TextTrimming.CharacterEllipsis });
-                stack.Children.Add(kindLine);
-                stack.Children.Add(new TextBlock { Text = node.Name, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = foreground, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 1) });
-                stack.Children.Add(new TextBlock { Text = amount, FontSize = 11, Foreground = foreground, TextTrimming = TextTrimming.CharacterEllipsis });
-                var meter = new Grid { Height = 3, Margin = new Thickness(0, 5, 0, 0), Background = ThemeBrush("GridLineBrush", Brushes.LightGray) };
-                double fraction = node.IsStorage && double.IsFinite(node.Capacity) && node.Capacity > 0 ? Math.Clamp(node.Amount / node.Capacity, 0, 1) : 1;
-                if (!double.IsFinite(fraction)) fraction = 0;
-                meter.Children.Add(new Border { Background = resourceBrush, Width = 116 * fraction, HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(1.5) });
-                stack.Children.Add(meter);
+                if (zoom < 0.55 && !selected && !hover)
+                {
+                    var symbol = CreateEconomyNodeSymbol(node.Kind, kindBrush, 42);
+                    symbol.HorizontalAlignment = HorizontalAlignment.Center;
+                    stack.Children.Add(symbol);
+                    stack.Children.Add(new TextBlock { Text = node.Name, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = foreground, TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 3, 0, 0) });
+                }
+                else
+                {
+                    var kindLine = new DockPanel { LastChildFill = true };
+                    var symbol = CreateEconomyNodeSymbol(node.Kind, kindBrush, 23);
+                    symbol.Margin = new Thickness(0, 0, 6, 0);
+                    DockPanel.SetDock(symbol, Dock.Left); kindLine.Children.Add(symbol);
+                    kindLine.Children.Add(new TextBlock { Text = $"{node.Kind} · {node.Resource}", FontSize = 10, Foreground = muted, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                    stack.Children.Add(kindLine);
+                    stack.Children.Add(new TextBlock { Text = node.Name, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = foreground, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 1) });
+                    stack.Children.Add(new TextBlock { Text = amount, FontSize = 11, Foreground = foreground, TextTrimming = TextTrimming.CharacterEllipsis });
+                    var meter = new Grid { Height = 3, Margin = new Thickness(0, 3, 0, 0), Background = ThemeBrush("GridLineBrush", Brushes.LightGray) };
+                    double fraction = node.IsStorage && double.IsFinite(node.Capacity) && node.Capacity > 0 ? Math.Clamp(node.Amount / node.Capacity, 0, 1) : 1;
+                    if (!double.IsFinite(fraction)) fraction = 0;
+                    meter.Children.Add(new Border { Background = resourceBrush, Width = 116 * fraction, HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(1.5) });
+                    stack.Children.Add(meter);
+                }
                 border.Child = stack;
                 Canvas.SetLeft(border, node.X);
                 Canvas.SetTop(border, node.Y);
