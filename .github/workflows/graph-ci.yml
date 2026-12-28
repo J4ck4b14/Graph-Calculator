@@ -326,7 +326,53 @@ jobs:
               Near(restored!.ResourceStyles[0].MinimumUnit, 1); Near(restored.Links[0].FractionalDemand, 0.25); Near(restored.Recipes[0].FractionalDemand, 0.5);
               Require(NumberFormatting.FormatCompact(150.1997001995) == "150.2");
           });
-          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17 + 7 + 8}; failures: {failures}");
+          SystemScenario SmallSystem(double a=0, double b=0)
+          {
+              var s=SystemScenario.Demo(); s.Options.Policy="No merchant";s.Options.Learning=0;s.Options.MaxDeaths=5;s.Options.MaxEvents=100;
+              s.Route=new(){new(){Id="a",Name="A",Enemy="guard"},new(){Id="b",Name="B",Enemy="archer"}};
+              foreach(var e in s.Enemies){e.HealthLoss=0;e.FloorRisk=0;}
+              s.Enemies.First(e=>e.Id=="guard").Risk=a;s.Enemies.First(e=>e.Id=="archer").Risk=b;
+              s.InitialGold=7;s.Rewards=new(){new(){Enemy="guard",Resource="Gold",Min=10,Max=10},new(){Enemy="archer",Resource="Gold",Min=20,Max=20}};return s;
+          }
+          Check("System scenario demo validates and JSON round-trips", () => {
+              var s=SystemScenario.Demo();s.Validate();var copy=s.Copy();copy.Validate();Require(copy.Route.Count==8&&copy.Enemies.Single(e=>e.Id=="sentinel").Phases==3);copy.InitialGold=99;Require(s.InitialGold!=copy.InitialGold);
+          });
+          Check("System independent and weighted rewards are exact and finite", () => {
+              var rules=new[]{new SystemReward{Resource="Gold",Min=0,Max=10},new SystemReward{Resource="Never",Min=1,Max=1,Chance=0},new SystemReward{Group="loot",Resource="A",Min=1,Max=1,Chance=1,Weight=60},new SystemReward{Group="loot",Resource="B",Min=1,Max=1,Chance=1,Weight=40}};
+              var random=new EconomyDeterministicRandom(9);int count=0;for(int i=0;i<1000;i++){var r=SystemSimulation.RollRewards(rules,random);Require(r.GetValueOrDefault("Gold")>=0&&r.GetValueOrDefault("Gold")<=10);Require(!r.ContainsKey("Never")&&r.GetValueOrDefault("A")+r.GetValueOrDefault("B")==1);if(r.ContainsKey("A"))count++;}Require(count>500&&count<700);
+          });
+          Check("System weighted multi-roll can select without replacement", () => {
+              var rules=new[]{new SystemReward{Group="loot",Resource="A",Min=1,Max=1},new SystemReward{Group="loot",Resource="B",Min=1,Max=1}};
+              foreach(var r in rules){r.Rolls=3;r.Unique=true;}var result=SystemSimulation.RollRewards(rules,new EconomyDeterministicRandom(42));Require(result["A"]==1&&result["B"]==1);
+          });
+          Check("System money conservation and deterministic trace", () => {
+              var s=SmallSystem(.25,.65);for(int i=0;i<64;i++){var r=SystemSimulation.Run(s,i,true);Require(s.InitialGold+r.GoldEarned==r.GoldSpent+r.GoldLost+r.Wallet+r.Grave);var q=SystemSimulation.Run(s,i,true);Require(r.Trace.SequenceEqual(q.Trace));}
+          });
+          Check("System death deposit can be recovered and lost on a prior encounter", () => {
+              var s=SmallSystem(.28,.65);bool recovered=false,lost=false;for(int i=0;i<300&&!(recovered&&lost);i++){var r=SystemSimulation.Run(s,i,true);recovered|=r.GoldRecovered>0&&r.Trace.Any(x=>x.EventType=="Recover");lost|=r.GoldLost>0; }Require(recovered&&lost);
+          });
+          Check("System persistent encounter does not repeat rewards after respawn", () => {
+              var s=SmallSystem(0,1);s.Enemies.First(e=>e.Id=="guard").Persistent=true;s.Options.MaxDeaths=3;var r=SystemSimulation.Run(s,2,true);Require(r.Deaths==3&&r.GoldEarned==10&&r.Trace.Count(x=>x.EventType=="Victory")==1&&r.Trace.Count(x=>x.EventType=="Skip")==2);
+          });
+          Check("System multi-phase enemy pays once on completion", () => {
+              var s=SmallSystem();s.Enemies.First(e=>e.Id=="archer").Phases=3;var r=SystemSimulation.Run(s,1,true);Require(r.Completed&&r.Battles==4&&r.GoldEarned==30&&r.Trace.Count(x=>x.EventType=="Phase won")==2);
+          });
+          Check("System merchant spends once and retains equipped gear", () => {
+              var s=SmallSystem(0,1);s.InitialGold=200;s.Options.Policy="Balanced";s.Options.MaxDeaths=2;var r=SystemSimulation.Run(s,2,true);Require(r.GoldSpent>0&&r.Weapon!="Travel sword"&&r.Trace.Count(x=>x.EventType=="Hub"&&x.Detail.Contains("Purchased"))==1);Require(s.InitialGold+r.GoldEarned==r.GoldSpent+r.GoldLost+r.Wallet+r.Grave);
+          });
+          Check("System risk responds to affinity, armor, learning and health", () => {
+              double initial=SystemSimulation.Risk(.3,.02,1,1,1,0,1,.2,0);Near(initial,.3);Require(SystemSimulation.Risk(.3,.02,1,1,2,0,1,.2,0)<initial);Require(SystemSimulation.Risk(.3,.02,1,1,1,.4,1,.2,0)<initial);Require(SystemSimulation.Risk(.3,.02,1,1,1,0,.4,.2,0)>initial);Require(SystemSimulation.Risk(.3,.02,1,1,1,0,1,.2,20)<initial);
+          });
+          Check("System batch monotonic reach and reproducibility", () => {
+              var s=SystemScenario.Demo();var a=SystemSimulation.Batch(s,50);var b=SystemSimulation.Batch(s,50);Near(a.Completion,b.Completion);Near(a.MeanDeaths,b.MeanDeaths);Near(a.Completion,a.Reach[^1]);Require(a.Reach.Zip(a.Reach.Skip(1),(x,y)=>x>=y).All(x=>x));Require(a.FirstTripReach.Zip(a.Reach,(x,y)=>x<=y).All(x=>x));
+          });
+          Check("System model rejects invalid references and weighted chances", () => {
+              var s=SystemScenario.Demo();s.Route[0].Enemy="missing";Reject(s.Validate);s=SystemScenario.Demo();s.Rewards.First(x=>x.Group=="loot").Chance=.9;Reject(s.Validate);
+          });
+          Check("System batch cancellation is propagated", () => {
+              using var cts=new CancellationTokenSource();cts.Cancel();try{SystemSimulation.Batch(SystemScenario.Demo(),10,cts.Token);}catch(OperationCanceledException){return;}throw new Exception("Cancelled run completed");
+          });
+          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17 + 7 + 8 + 12}; failures: {failures}");
           return failures == 0 ? 0 : 1;
           '@ | Set-Content (Join-Path $testDir 'Program.cs')
           dotnet run --project (Join-Path $testDir 'Regression.csproj') --configuration Release
