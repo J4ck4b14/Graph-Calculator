@@ -76,6 +76,7 @@ namespace GraphCalculator
             if (IsLoaded)
             {
                 ScheduleRender(0);
+                _systemsDesigner?.RefreshTheme();
                 if (_workspaceMode == WorkspaceMode.EconomyDesigner) { UpdateEconomyCamera(); RenderEconomyDiagram(); RenderEconomyChart(); }
             }
         }

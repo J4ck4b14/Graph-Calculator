@@ -46,7 +46,11 @@ namespace GraphCalculator
             bool show=_workspaceMode==WorkspaceMode.EconomyDesigner&&_showSystemsGraph;
             _systemsDesigner.Visibility=show?Visibility.Visible:Visibility.Collapsed;
             if(show){_economyPlaying=false;_economyTimer.Stop();}
-            else _systemsDesigner.Cancel();
+            else
+            {
+                _systemsDesigner.Cancel();
+                if(_workspaceMode==WorkspaceMode.EconomyDesigner&&IsLoaded){UpdateEconomyCamera();RenderEconomyDiagram();RenderEconomyChart();}
+            }
         }
     }
 
@@ -59,7 +63,41 @@ namespace GraphCalculator
         SGGraph graph;
         SGNode? selected;
         SGWire? selectedWire;
-        readonly Canvas canvas=new(){ClipToBounds=true,Focusable=true};
+        // The viewport owns input; the world retains its visuals in graph coordinates.
+        readonly Grid canvas=new(){ClipToBounds=true,Focusable=true};
+        readonly Grid world=new(){ClipToBounds=false,RenderTransformOrigin=new Point(0,0)};
+        readonly Canvas wireLayer=new(){ClipToBounds=false};
+        readonly Canvas nodeLayer=new(){ClipToBounds=false};
+        readonly Border gridLayer=new(){IsHitTestVisible=false};
+        readonly MatrixTransform cameraTransform=new();
+        readonly System.Windows.Shapes.Path wirePreview=new(){IsHitTestVisible=false,Visibility=Visibility.Collapsed,StrokeThickness=2.5};
+        readonly DrawingBrush gridBrush=new(){TileMode=TileMode.Tile,Stretch=Stretch.None,ViewboxUnits=BrushMappingMode.Absolute,ViewportUnits=BrushMappingMode.Absolute};
+        readonly GeometryDrawing gridMark=new(){Geometry=new EllipseGeometry(new Point(1,1),.85,.85)};
+        readonly Dictionary<string,NodeView> nodeViews=new();
+        readonly Dictionary<SGWire,WireView> wireViews=new();
+        readonly Dictionary<string,List<WireView>> incidentWires=new();
+        Rect cullWindow=Rect.Empty;
+        double detailZoom=double.NaN;
+        sealed class NodeView
+        {
+            public required SGNode Node;
+            public required Canvas Root;
+            public required Border Body;
+            public required TextBlock Subtitle;
+            public required TranslateTransform Move;
+            public required Point Origin;
+            public readonly List<(Port Port,Ellipse Dot,TextBlock Label)> Ports=new();
+        }
+        sealed class WireView
+        {
+            public required SGWire Wire;
+            public required Port From;
+            public required Port To;
+            public required System.Windows.Shapes.Path Line;
+            public required System.Windows.Shapes.Path Hit;
+            public Border? Label;
+            public Rect Bounds;
+        }
         readonly Canvas chart=new(){ClipToBounds=true,MinHeight=95};
         readonly StackPanel inspector=new(),library=new(),parameters=new();
         readonly ListBox graphs=new(),log=new();
@@ -104,7 +142,11 @@ namespace GraphCalculator
             Put(middle,new GridSplitter{Width=5,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Stretch},1);
             var center=new DockPanel();var tools=new WrapPanel{Margin=new Thickness(3)};tools.Children.Add(Button("−",()=>ZoomAt(.8,new(canvas.ActualWidth/2,canvas.ActualHeight/2))));tools.Children.Add(Button("+",()=>ZoomAt(1.25,new(canvas.ActualWidth/2,canvas.ActualHeight/2))));tools.Children.Add(Button("Fit",Fit));zoomLabel.Margin=new Thickness(5,6,8,0);tools.Children.Add(zoomLabel);
             var hint=Small("Drag ports to connect  ·  wheel zoom  ·  middle-drag pan");hint.Margin=new Thickness(4,6,0,0);tools.Children.Add(hint);DockPanel.SetDock(tools,Dock.Top);center.Children.Add(tools);
-            canvas.SetResourceReference(Panel.BackgroundProperty,"GraphBackgroundBrush");center.Children.Add(canvas);Put(middle,Box(center),2);
+            canvas.SetResourceReference(Panel.BackgroundProperty,"GraphBackgroundBrush");
+            gridBrush.Drawing=gridMark;gridLayer.Background=gridBrush;
+            world.RenderTransform=cameraTransform;world.Children.Add(wireLayer);world.Children.Add(nodeLayer);
+            canvas.Children.Add(gridLayer);canvas.Children.Add(world);canvas.Children.Add(wirePreview);
+            center.Children.Add(canvas);Put(middle,Box(center),2);
             Put(middle,new GridSplitter{Width=5,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Stretch},3);
             Put(middle,Box(Scroll(inspector)),4);
             var splitter=new GridSplitter{Height=5,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Stretch};Grid.SetRow(splitter,2);root.Children.Add(splitter);
@@ -116,13 +158,13 @@ namespace GraphCalculator
             tabs.Items.Add(new TabItem{Header="Dashboard",Content=analysis});
             var trace=new Grid();trace.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});trace.ColumnDefinitions.Add(new(){Width=new GridLength(260)});Put(trace,log,0);stateText.TextWrapping=TextWrapping.Wrap;stateText.Margin=new Thickness(8);Put(trace,Scroll(stateText),1);tabs.Items.Add(new TabItem{Header="Run trace",Content=trace});dash.Children.Add(tabs);Grid.SetRow(dash,3);root.Children.Add(Box(dash));Grid.SetRow((UIElement)root.Children[root.Children.Count-1],3);
             status.Margin=new Thickness(6,4,0,0);status.TextWrapping=TextWrapping.Wrap;Grid.SetRow(status,4);root.Children.Add(status);
-            canvas.SizeChanged+=(_,_)=>Draw();chart.SizeChanged+=(_,_)=>DrawChart();
+            canvas.SizeChanged+=(_,_)=>UpdateCamera(true);chart.SizeChanged+=(_,_)=>DrawChart();
             canvas.MouseWheel+=(_,e)=>{ZoomAt(e.Delta>0?1.14:1/1.14,e.GetPosition(canvas));e.Handled=true;};
-            canvas.MouseDown+=CanvasDown;canvas.MouseMove+=CanvasMove;canvas.MouseUp+=CanvasUp;canvas.LostMouseCapture+=(_,_)=>{drag=panning=false;pending=null;Draw();};
-            canvas.KeyDown+=(_,e)=>{if(e.Key==Key.Delete){Delete();e.Handled=true;}else if(e.Key==Key.Escape){pending=null;canvas.ReleaseMouseCapture();Draw();}};
+            canvas.MouseDown+=CanvasDown;canvas.MouseMove+=CanvasMove;canvas.MouseUp+=CanvasUp;canvas.LostMouseCapture+=(_,_)=>{if(!canvas.IsMouseCaptured)EndGesture();};
+            canvas.KeyDown+=(_,e)=>{if(e.Key==Key.Delete){Delete();e.Handled=true;}else if(e.Key==Key.Escape){EndGesture();}};
             PreviewKeyDown+=(_,e)=>{if((Keyboard.Modifiers&ModifierKeys.Control)==0)return;if(e.Key==Key.S){Save();e.Handled=true;}else if(e.Key==Key.Z&&canvas.IsKeyboardFocusWithin){Restore(undo,redo);e.Handled=true;}else if(e.Key==Key.Y&&canvas.IsKeyboardFocusWithin){Restore(redo,undo);e.Handled=true;}};
             debounce.Tick+=(_,_)=>{debounce.Stop();StartBatch(true);};
-            PopulateLibrary("");Refresh();bool firstView=true;IsVisibleChanged+=(_,_)=>{if(IsVisible&&firstView){firstView=false;Dispatcher.BeginInvoke(new Action(Fit),System.Windows.Threading.DispatcherPriority.Loaded);}};
+            PopulateLibrary("");Refresh();Loaded+=(_,_)=>RefreshTheme();bool firstView=true;IsVisibleChanged+=(_,_)=>{if(IsVisible&&firstView){firstView=false;Dispatcher.BeginInvoke(new Action(Fit),System.Windows.Threading.DispatcherPriority.Loaded);}};
         }
         static void Put(Grid g,UIElement e,int col){Grid.SetColumn(e,col);g.Children.Add(e);}
         static Border Box(UIElement child){var b=new Border{Child=child,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(5)};b.SetResourceReference(Border.BackgroundProperty,"PanelBackgroundBrush");b.SetResourceReference(Border.BorderBrushProperty,"BorderBrush");return b;}
@@ -196,48 +238,250 @@ namespace GraphCalculator
             if(SGPorts.ResourceOut(n.Kind))yield return new(n,SGWireKind.Resource,true,"Resource",96);
         }
         Point Screen(double x,double y)=>new(x*zoom+ox,y*zoom+oy);
+        Point WorldAt(Port p)=>new(p.Node.X+(p.Output?NW:0),p.Node.Y+p.Y);
         Point At(Port p)=>Screen(p.Node.X+(p.Output?NW:0),p.Node.Y+p.Y);
-        void ZoomAt(double ratio,Point center){double z=Math.Clamp(zoom*ratio,.12,3);ox=center.X-(center.X-ox)*z/zoom;oy=center.Y-(center.Y-oy)*z/zoom;zoom=z;Draw();}
-        void Fit(){if(canvas.ActualWidth<30||canvas.ActualHeight<30||graph.Nodes.Count==0)return;double minX=graph.Nodes.Min(n=>n.X),minY=graph.Nodes.Min(n=>n.Y),width=graph.Nodes.Max(n=>n.X+NW)-minX,height=graph.Nodes.Max(n=>n.Y+NH)-minY;zoom=Math.Clamp(Math.Min((canvas.ActualWidth-50)/width,(canvas.ActualHeight-50)/height),.12,1.3);ox=(canvas.ActualWidth-width*zoom)/2-minX*zoom;oy=(canvas.ActualHeight-height*zoom)/2-minY*zoom;Draw();}
-        void Place(UIElement e,double x,double y){Canvas.SetLeft(e,x);Canvas.SetTop(e,y);canvas.Children.Add(e);}
-        void Edge(Point a,Point b,Brush brush,double thickness,SGWire? w=null){double d=Math.Max(30,Math.Abs(b.X-a.X)*.45);var figure=new PathFigure{StartPoint=a};figure.Segments.Add(new BezierSegment(new(a.X+d,a.Y),new(b.X-d,b.Y),b,true));var geometry=new PathGeometry();geometry.Figures.Add(figure);var line=new System.Windows.Shapes.Path{Data=geometry,Stroke=brush,StrokeThickness=thickness,IsHitTestVisible=false};if(w?.Kind==SGWireKind.Data)line.StrokeDashArray=new DoubleCollection{4,3};canvas.Children.Add(line);if(w!=null){var hit=new System.Windows.Shapes.Path{Data=geometry,Stroke=Brushes.Transparent,StrokeThickness=13,Cursor=Cursors.Hand};hit.MouseLeftButtonDown+=(_,e)=>{selected=null;selectedWire=w;Inspect();Draw();e.Handled=true;};canvas.Children.Add(hit);if(zoom>.48&&(w.Kind!=SGWireKind.Execution||w.Port=="Pick")){var label=new Border{Background=Theme("PanelBackgroundBrush"),CornerRadius=new CornerRadius(3),Padding=new Thickness(3,1,3,1),Child=new TextBlock{Text=w.Rule,FontSize=Math.Max(8,10*zoom),Foreground=brush,MaxWidth=135,TextTrimming=TextTrimming.CharacterEllipsis},IsHitTestVisible=false};Place(label,(a.X+b.X)/2-18,(a.Y+b.Y)/2-12);}}}
+        void ZoomAt(double ratio,Point center)
+        {
+            if(drag||panning||pending!=null)return;
+            double z=Math.Clamp(zoom*ratio,.12,3);
+            ox=center.X-(center.X-ox)*z/zoom;oy=center.Y-(center.Y-oy)*z/zoom;zoom=z;
+            UpdateCamera();
+        }
+        void Fit()
+        {
+            if(canvas.ActualWidth<30||canvas.ActualHeight<30||graph.Nodes.Count==0)return;
+            EndGesture();
+            double minX=graph.Nodes.Min(n=>n.X),minY=graph.Nodes.Min(n=>n.Y),width=graph.Nodes.Max(n=>n.X+NW)-minX,height=graph.Nodes.Max(n=>n.Y+NH)-minY;
+            zoom=Math.Clamp(Math.Min((canvas.ActualWidth-50)/width,(canvas.ActualHeight-50)/height),.12,1.3);
+            ox=(canvas.ActualWidth-width*zoom)/2-minX*zoom;oy=(canvas.ActualHeight-height*zoom)/2-minY*zoom;
+            UpdateCamera(true);
+        }
+        static void Place(Canvas layer,UIElement e,double x,double y){Canvas.SetLeft(e,x);Canvas.SetTop(e,y);layer.Children.Add(e);}
+        internal void RefreshTheme()
+        {
+            gridMark.Brush=Theme("GridLineBrush");
+            Draw();
+            DrawChart();
+        }
+        void UpdateCamera(bool forceCull=false)
+        {
+            cameraTransform.Matrix=new Matrix(zoom,0,0,zoom,ox,oy);
+            string label=(zoom*100).ToString("0",Inv)+"%";
+            if(zoomLabel.Text!=label)zoomLabel.Text=label;
+            double spacing=32*zoom;
+            while(spacing<12)spacing*=2;
+            while(spacing>48)spacing/=2;
+            gridBrush.Viewbox=new Rect(0,0,spacing,spacing);
+            gridBrush.Viewport=new Rect(ox%spacing,oy%spacing,spacing,spacing);
+            if(gridMark.Brush==null)gridMark.Brush=Theme("GridLineBrush");
+            bool detailChanged=detailZoom!=zoom;
+            if(detailChanged)detailZoom=zoom;
+            UpdateCulling(forceCull,detailChanged);
+        }
+        void UpdateCulling(bool force=false,bool detailChanged=false)
+        {
+            var visible=new Rect(-ox/zoom,-oy/zoom,Math.Max(1,canvas.ActualWidth)/zoom,Math.Max(1,canvas.ActualHeight)/zoom);
+            // Overscan: most pan events only mutate the matrix and the grid brush.
+            if(!force&&!detailChanged&&!cullWindow.IsEmpty&&cullWindow.Contains(visible))return;
+            if(force||cullWindow.IsEmpty||!cullWindow.Contains(visible))
+            {
+                cullWindow=visible;
+                cullWindow.Inflate(220/zoom,220/zoom);
+            }
+            foreach(var v in nodeViews.Values)CullNode(v,detailChanged);
+            foreach(var v in wireViews.Values)CullWire(v,detailChanged);
+        }
+        void CullNode(NodeView v,bool detailChanged=false)
+        {
+            var bounds=new Rect(v.Node.X-16,v.Node.Y-16,NW+32,NH+32);
+            bool shown=cullWindow.IntersectsWith(bounds);
+            bool newlyShown=shown&&v.Root.Visibility!=Visibility.Visible;
+            v.Root.Visibility=shown?Visibility.Visible:Visibility.Hidden;
+            if(shown&&(detailChanged||newlyShown))UpdateNodeDetail(v);
+        }
+        void CullWire(WireView v,bool detailChanged=false)
+        {
+            bool shown=cullWindow.IntersectsWith(v.Bounds);
+            bool newlyShown=shown&&v.Line.Visibility!=Visibility.Visible;
+            v.Line.Visibility=v.Hit.Visibility=shown?Visibility.Visible:Visibility.Hidden;
+            if(v.Label!=null)v.Label.Visibility=shown&&zoom>.48?Visibility.Visible:Visibility.Hidden;
+            if(shown&&(detailChanged||newlyShown))UpdateWireDetail(v);
+        }
+        void UpdateNodeDetail(NodeView v)
+        {
+            double r=Math.Clamp(5.5*zoom,4,7)/zoom;
+            foreach(var (port,dot,label) in v.Ports)
+            {
+                double x=port.Output?NW:0;
+                dot.Width=dot.Height=2*r;dot.StrokeThickness=1.5/zoom;
+                Canvas.SetLeft(dot,x-r);Canvas.SetTop(dot,port.Y-r);
+                label.Visibility=zoom>.75?Visibility.Visible:Visibility.Hidden;
+            }
+        }
+        void UpdateWireDetail(WireView v)
+        {
+            v.Hit.StrokeThickness=13/zoom;
+            v.Line.StrokeThickness=(v.Wire==selectedWire?4:2)/zoom;
+        }
+        static StreamGeometry Curve(Point a,Point b)
+        {
+            double d=Math.Max(30,Math.Abs(b.X-a.X)*.45);
+            var geometry=new StreamGeometry();
+            using(var ctx=geometry.Open()){ctx.BeginFigure(a,false,false);ctx.BezierTo(new Point(a.X+d,a.Y),new Point(b.X-d,b.Y),b,true,false);}
+            geometry.Freeze();return geometry;
+        }
+        void UpdateWireGeometry(WireView v)
+        {
+            Point a=WorldAt(v.From),b=WorldAt(v.To);
+            double d=Math.Max(30,Math.Abs(b.X-a.X)*.45);
+            // Path coordinates are local to the curve's control hull, including negative world positions.
+            double minX=Math.Min(a.X,Math.Min(b.X,b.X-d))-60,minY=Math.Min(a.Y,b.Y)-60;
+            double maxX=Math.Max(b.X,Math.Max(a.X,a.X+d))+60,maxY=Math.Max(a.Y,b.Y)+60;
+            v.Bounds=new Rect(new Point(minX,minY),new Point(maxX,maxY));
+            var geometry=Curve(new Point(a.X-minX,a.Y-minY),new Point(b.X-minX,b.Y-minY));
+            v.Line.Data=v.Hit.Data=geometry;
+            Canvas.SetLeft(v.Line,minX);Canvas.SetTop(v.Line,minY);
+            Canvas.SetLeft(v.Hit,minX);Canvas.SetTop(v.Hit,minY);
+            if(v.Label!=null){Canvas.SetLeft(v.Label,(a.X+b.X)/2-18);Canvas.SetTop(v.Label,(a.Y+b.Y)/2-12);}
+        }
+        void AddWire(SGWire w,Port a,Port b)
+        {
+            Brush brush=WireBrush(w.Kind);
+            var line=new System.Windows.Shapes.Path{Stroke=brush,IsHitTestVisible=false};
+            if(w.Kind==SGWireKind.Data)line.StrokeDashArray=new DoubleCollection{4,3};
+            var hit=new System.Windows.Shapes.Path{Stroke=Brushes.Transparent,Cursor=Cursors.Hand};
+            hit.MouseLeftButtonDown+=(_,e)=>{selected=null;selectedWire=w;Inspect();UpdateSelection();canvas.Focus();e.Handled=true;};
+            var v=new WireView{Wire=w,From=a,To=b,Line=line,Hit=hit};
+            wireLayer.Children.Add(line);wireLayer.Children.Add(hit);
+            if(w.Kind!=SGWireKind.Execution||w.Port=="Pick")
+            {
+                v.Label=new Border{CornerRadius=new CornerRadius(3),Padding=new Thickness(3,1,3,1),Child=new TextBlock{Text=w.Rule,FontSize=10,Foreground=brush,MaxWidth=135,TextTrimming=TextTrimming.CharacterEllipsis},IsHitTestVisible=false};
+                v.Label.SetResourceReference(Border.BackgroundProperty,"PanelBackgroundBrush");
+                wireLayer.Children.Add(v.Label);
+            }
+            wireViews.Add(w,v);
+            incidentWires[a.Node.Id].Add(v);incidentWires[b.Node.Id].Add(v);
+            UpdateWireGeometry(v);UpdateWireDetail(v);
+        }
+        string Subtitle(SGNode n)=>SGPorts.State(n.Kind)||n.Kind==SGKind.PoolRef||n.Kind==SGKind.StateRef
+            ?(session!=null&&session.State.TryGetValue(n.Key,out double v)?Number(v):n.Key+" · "+Number(n.Initial))
+            :n.Kind==SGKind.Call?project.Graphs.FirstOrDefault(g=>g.Id==n.Target)?.Name??"Choose graph"
+            :n.Kind==SGKind.Operation?n.Assignments.Replace(';',' '):n.Kind==SGKind.Branch||n.Kind==SGKind.Expression||n.Kind==SGKind.Chart?n.Formula:n.Notes;
+        void AddNodeVisual(SGNode n)
+        {
+            Brush accent=SGPorts.State(n.Kind)||n.Kind==SGKind.PoolRef?Resource:SGPorts.Executable(n.Kind)?Exec:Data;
+            var move=new TranslateTransform();
+            var root=new Canvas{Width=NW,Height=NH,ClipToBounds=false,RenderTransform=move};
+            var body=new Border{Width=NW,Height=NH,CornerRadius=new CornerRadius(6),Padding=new Thickness(12,7,12,4),Cursor=Cursors.SizeAll,ClipToBounds=true};
+            body.SetResourceReference(Border.BackgroundProperty,"PanelBackgroundBrush");
+            var sp=new StackPanel();body.Child=sp;
+            sp.Children.Add(new TextBlock{Text=(n.Kind switch {SGKind.Event=>"▶ ",SGKind.Branch=>"◇ ",SGKind.Random=>"✳ ",SGKind.Pool or SGKind.PoolRef=>"◉ ",SGKind.Source=>"△ ",SGKind.Sink=>"▽ ",SGKind.Converter=>"⬢ ",SGKind.Call=>"▣ ",SGKind.Chart=>"▥ ",SGKind.Memory=>"▤ ",_=>"▪ "})+n.Kind.ToString().ToUpperInvariant(),FontSize=10,Foreground=accent,FontWeight=FontWeights.SemiBold});
+            var name=new TextBlock{Text=n.Name,FontSize=15,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis};
+            name.SetResourceReference(TextBlock.ForegroundProperty,"TextBrush");sp.Children.Add(name);
+            var subtitle=new TextBlock{Text=Subtitle(n),FontSize=10,TextTrimming=TextTrimming.CharacterEllipsis,Margin=new Thickness(0,4,0,0)};
+            subtitle.SetResourceReference(TextBlock.ForegroundProperty,"MutedTextBrush");sp.Children.Add(subtitle);
+            var v=new NodeView{Node=n,Root=root,Body=body,Subtitle=subtitle,Move=move,Origin=new Point(n.X,n.Y)};
+            body.ToolTip=n.Name+" · "+n.Kind;
+            body.MouseLeftButtonDown+=(_,e)=>
+            {
+                if(e.ClickCount==2&&n.Kind==SGKind.Call&&project.Graphs.Any(g=>g.Id==n.Target)){EndGesture();Navigate(n.Target);e.Handled=true;return;}
+                selected=n;selectedWire=null;anchor=e.GetPosition(canvas);sx=n.X;sy=n.Y;drag=true;dragChanged=false;
+                canvas.Focus();canvas.CaptureMouse();Inspect();UpdateSelection();e.Handled=true;
+            };
+            Place(root,body,0,0);
+            foreach(var port in Ports(n))
+            {
+                var dot=new Ellipse{Stroke=WireBrush(port.Kind),Cursor=Cursors.Cross,ToolTip=port.Kind+" · "+port.Name};
+                if(port.Output)dot.Fill=WireBrush(port.Kind);else dot.SetResourceReference(Shape.FillProperty,"PanelBackgroundBrush");
+                dot.MouseLeftButtonDown+=(_,e)=>{if(port.Output){pending=port;mouse=e.GetPosition(canvas);canvas.Focus();canvas.CaptureMouse();UpdatePreview();}e.Handled=true;};
+                Place(root,dot,0,0);Panel.SetZIndex(dot,2);
+                var lab=new TextBlock{Text=port.Name,FontSize=9,Foreground=WireBrush(port.Kind),IsHitTestVisible=false};
+                Place(root,lab,port.Output?NW-50:7,port.Y+1);
+                v.Ports.Add((port,dot,lab));
+            }
+            nodeViews.Add(n.Id,v);Place(nodeLayer,root,n.X,n.Y);UpdateNodeDetail(v);
+        }
+        void UpdateSelection()
+        {
+            foreach(var v in nodeViews.Values)
+            {
+                bool chosen=v.Node==selected,activeNode=session?.CurrentNode==v.Node.Id;
+                v.Body.BorderThickness=new Thickness(chosen?2:1);
+                if(chosen)v.Body.BorderBrush=Data;else if(activeNode)v.Body.BorderBrush=Resource;else v.Body.SetResourceReference(Border.BorderBrushProperty,"BorderBrush");
+                Panel.SetZIndex(v.Root,chosen?1:0);
+            }
+            foreach(var v in wireViews.Values)UpdateWireDetail(v);
+        }
+        void RefreshNodeStates()
+        {
+            foreach(var v in nodeViews.Values)v.Subtitle.Text=Subtitle(v.Node);
+            UpdateSelection();
+        }
+        void MoveNodeVisual(SGNode n)
+        {
+            if(!nodeViews.TryGetValue(n.Id,out var v))return;
+            v.Move.X=n.X-v.Origin.X;v.Move.Y=n.Y-v.Origin.Y;
+            CullNode(v);
+            foreach(var wire in incidentWires[n.Id]){UpdateWireGeometry(wire);CullWire(wire);}
+            if(pending!=null)UpdatePreview();
+        }
+        void UpdatePreview()
+        {
+            if(pending==null){wirePreview.Visibility=Visibility.Collapsed;wirePreview.Data=null;return;}
+            wirePreview.Data=Curve(At(pending),mouse);wirePreview.Stroke=WireBrush(pending.Kind);wirePreview.Visibility=Visibility.Visible;
+        }
+        // Structural changes only. Camera / pointer motion never enters this method.
         void Draw()
         {
-            canvas.Children.Clear();zoomLabel.Text=(zoom*100).ToString("0",Inv)+"%";double step=32*zoom;if(step>=8){for(double x=((ox%step)+step)%step;x<canvas.ActualWidth;x+=step)for(double y=((oy%step)+step)%step;y<canvas.ActualHeight;y+=step){if(canvas.Children.Count>4800)break;Place(new Ellipse{Width=1.5,Height=1.5,Fill=Theme("GridLineBrush"),IsHitTestVisible=false},x,y);}}
-            var nodes=graph.Nodes.ToDictionary(n=>n.Id);foreach(var w in graph.Wires){if(!nodes.TryGetValue(w.From,out var a)||!nodes.TryGetValue(w.To,out var b))continue;var pa=Ports(a).FirstOrDefault(p=>p.Output&&p.Kind==w.Kind&&(w.Kind!=SGWireKind.Execution||p.Name==w.Port));var pb=Ports(b).FirstOrDefault(p=>!p.Output&&p.Kind==w.Kind);if(pa!=null&&pb!=null)Edge(At(pa),At(pb),WireBrush(w.Kind),w==selectedWire?4:2,w);}
-            foreach(var n in graph.Nodes)
+            wireLayer.Children.Clear();nodeLayer.Children.Clear();nodeViews.Clear();wireViews.Clear();incidentWires.Clear();
+            var nodes=graph.Nodes.ToDictionary(n=>n.Id);
+            foreach(var n in graph.Nodes)incidentWires[n.Id]=new();
+            foreach(var w in graph.Wires)
             {
-                Point p=Screen(n.X,n.Y);if(p.X+NW*zoom<0||p.Y+NH*zoom<0||p.X>canvas.ActualWidth||p.Y>canvas.ActualHeight)continue;
-                Brush accent=SGPorts.State(n.Kind)||n.Kind==SGKind.PoolRef?Resource:SGPorts.Executable(n.Kind)?Exec:Data;
-                var body=new Border{Width=NW*zoom,Height=NH*zoom,CornerRadius=new CornerRadius(6*zoom),BorderThickness=new Thickness(n==selected?2:1),BorderBrush=n==selected?Data:session?.CurrentNode==n.Id?Resource:Theme("BorderBrush"),Background=Theme("PanelBackgroundBrush"),Padding=new Thickness(12*zoom,7*zoom,12*zoom,4*zoom),Cursor=Cursors.SizeAll,ClipToBounds=true};
-                var sp=new StackPanel();body.Child=sp;sp.Children.Add(new TextBlock{Text=(n.Kind switch {SGKind.Event=>"▶ ",SGKind.Branch=>"◇ ",SGKind.Random=>"✳ ",SGKind.Pool or SGKind.PoolRef=>"◉ ",SGKind.Source=>"△ ",SGKind.Sink=>"▽ ",SGKind.Converter=>"⬢ ",SGKind.Call=>"▣ ",SGKind.Chart=>"▥ ",SGKind.Memory=>"▤ ",_=>"▪ "})+n.Kind.ToString().ToUpperInvariant(),FontSize=Math.Max(5,10*zoom),Foreground=accent,FontWeight=FontWeights.SemiBold});sp.Children.Add(new TextBlock{Text=n.Name,FontSize=Math.Max(7,15*zoom),FontWeight=FontWeights.SemiBold,Foreground=Theme("TextBrush"),TextTrimming=TextTrimming.CharacterEllipsis});
-                string sub=SGPorts.State(n.Kind)||n.Kind==SGKind.PoolRef||n.Kind==SGKind.StateRef?(session!=null&&session.State.TryGetValue(n.Key,out double v)?Number(v):n.Key+" · "+Number(n.Initial)):n.Kind==SGKind.Call?project.Graphs.FirstOrDefault(g=>g.Id==n.Target)?.Name??"Choose graph":n.Kind==SGKind.Operation?n.Assignments.Replace(';',' '):n.Kind==SGKind.Branch||n.Kind==SGKind.Expression||n.Kind==SGKind.Chart?n.Formula:n.Notes;
-                sp.Children.Add(new TextBlock{Text=sub,FontSize=Math.Max(5,10*zoom),Foreground=Theme("MutedTextBrush"),TextTrimming=TextTrimming.CharacterEllipsis,Margin=new Thickness(0,4*zoom,0,0)});
-                body.ToolTip=n.Name+" · "+n.Kind;body.MouseLeftButtonDown+=(_,e)=>{if(e.ClickCount==2&&n.Kind==SGKind.Call&&project.Graphs.Any(g=>g.Id==n.Target)){Navigate(n.Target);e.Handled=true;return;}selected=n;selectedWire=null;anchor=e.GetPosition(canvas);sx=n.X;sy=n.Y;drag=true;dragChanged=false;canvas.Focus();canvas.CaptureMouse();Inspect();Draw();e.Handled=true;};Place(body,p.X,p.Y);
-                foreach(var port in Ports(n)){var q=At(port);double r=Math.Clamp(5.5*zoom,4,7);var dot=new Ellipse{Width=2*r,Height=2*r,Fill=port.Output?WireBrush(port.Kind):Theme("PanelBackgroundBrush"),Stroke=WireBrush(port.Kind),StrokeThickness=1.5,Cursor=Cursors.Cross,ToolTip=port.Kind+" · "+port.Name};dot.MouseLeftButtonDown+=(_,e)=>{if(port.Output){pending=port;mouse=e.GetPosition(canvas);canvas.Focus();canvas.CaptureMouse();Draw();}e.Handled=true;};Place(dot,q.X-r,q.Y-r);if(zoom>.75){var lab=new TextBlock{Text=port.Name,FontSize=9*zoom,Foreground=WireBrush(port.Kind),IsHitTestVisible=false};Place(lab,port.Output?q.X-50*zoom:q.X+7*zoom,q.Y+1);}}
+                if(!nodes.TryGetValue(w.From,out var a)||!nodes.TryGetValue(w.To,out var b))continue;
+                var pa=Ports(a).FirstOrDefault(p=>p.Output&&p.Kind==w.Kind&&(w.Kind!=SGWireKind.Execution||p.Name==w.Port));
+                var pb=Ports(b).FirstOrDefault(p=>!p.Output&&p.Kind==w.Kind);
+                if(pa!=null&&pb!=null)AddWire(w,pa,pb);
             }
-            if(pending!=null)Edge(At(pending),mouse,WireBrush(pending.Kind),2.5);
+            foreach(var n in graph.Nodes)AddNodeVisual(n);
+            UpdateSelection();UpdateCamera(true);UpdatePreview();
+        }
+        void EndGesture()
+        {
+            if(dragChanged){dirty=true;title.Text=project.Name+" *";dragChanged=false;}
+            pending=null;drag=panning=false;UpdatePreview();
+            if(canvas.IsMouseCaptured)canvas.ReleaseMouseCapture();
         }
         void CanvasDown(object sender,MouseButtonEventArgs e)
         {
             if(e.ChangedButton==MouseButton.Middle){panning=true;anchor=e.GetPosition(canvas);sx=ox;sy=oy;canvas.CaptureMouse();e.Handled=true;}
-            else if(e.ChangedButton==MouseButton.Left){selected=null;selectedWire=null;Inspect();Draw();canvas.Focus();}
+            else if(e.ChangedButton==MouseButton.Left){selected=null;selectedWire=null;Inspect();UpdateSelection();canvas.Focus();}
             else if(e.ChangedButton==MouseButton.Right){var p=e.GetPosition(canvas);var menu=new ContextMenu{PlacementTarget=canvas,Placement=PlacementMode.MousePoint,Background=Theme("PanelBackgroundBrush"),Foreground=Theme("TextBrush")};foreach(var kind in Enum.GetValues<SGKind>()){var item=new MenuItem{Header="Add "+kind,Background=Theme("PanelBackgroundBrush"),Foreground=Theme("TextBrush")};item.Click+=(_,_)=>Add(kind,new Point((p.X-ox)/zoom,(p.Y-oy)/zoom));menu.Items.Add(item);}menu.IsOpen=true;e.Handled=true;}
         }
-        void CanvasMove(object sender,MouseEventArgs e){mouse=e.GetPosition(canvas);if(panning){ox=sx+mouse.X-anchor.X;oy=sy+mouse.Y-anchor.Y;Draw();}else if(drag&&selected!=null){if(!dragChanged&&(mouse-anchor).Length>3){Snapshot();dragChanged=true;}if(dragChanged){selected.X=sx+(mouse.X-anchor.X)/zoom;selected.Y=sy+(mouse.Y-anchor.Y)/zoom;Draw();}}else if(pending!=null)Draw();}
+        void CanvasMove(object sender,MouseEventArgs e)
+        {
+            mouse=e.GetPosition(canvas);
+            if(panning){ox=sx+mouse.X-anchor.X;oy=sy+mouse.Y-anchor.Y;UpdateCamera();}
+            else if(drag&&selected!=null)
+            {
+                if(!dragChanged&&(mouse-anchor).Length>3){Snapshot();dragChanged=true;}
+                if(dragChanged){selected.X=sx+(mouse.X-anchor.X)/zoom;selected.Y=sy+(mouse.Y-anchor.Y)/zoom;MoveNodeVisual(selected);}
+            }
+            else if(pending!=null)UpdatePreview();
+        }
         void CanvasUp(object sender,MouseButtonEventArgs e)
         {
             if(pending!=null){var a=pending;Point p=e.GetPosition(canvas);var b=graph.Nodes.Where(n=>n!=a.Node).SelectMany(Ports).Where(b=>!b.Output&&b.Kind==a.Kind&&SGPorts.CanConnect(a.Node.Kind,b.Node.Kind,a.Kind,a.Name)).OrderBy(b=>(At(b)-p).Length).FirstOrDefault();if(b!=null&&(At(b)-p).Length<Math.Max(15,9*zoom)){
-                if(!graph.Wires.Any(w=>w.From==a.Node.Id&&w.To==b.Node.Id&&w.Kind==a.Kind&&w.Port==a.Name)){Snapshot();if(a.Kind==SGWireKind.Execution&&a.Node.Kind!=SGKind.Random)graph.Wires.RemoveAll(w=>w.From==a.Node.Id&&w.Kind==a.Kind&&w.Port==a.Name);string rule="1";if(a.Kind==SGWireKind.Data){int i=1;while(graph.Wires.Any(w=>w.To==b.Node.Id&&w.Rule=="input"+i)||project.Graphs.SelectMany(g=>g.Nodes).Any(n=>n.Key=="input"+i))i++;rule="input"+i;}selectedWire=new(){From=a.Node.Id,To=b.Node.Id,Kind=a.Kind,Port=a.Name,Rule=rule};graph.Wires.Add(selectedWire);selected=null;Changed();Inspect();}
+                if(!graph.Wires.Any(w=>w.From==a.Node.Id&&w.To==b.Node.Id&&w.Kind==a.Kind&&w.Port==a.Name)){Snapshot();if(a.Kind==SGWireKind.Execution&&a.Node.Kind!=SGKind.Random)graph.Wires.RemoveAll(w=>w.From==a.Node.Id&&w.Kind==a.Kind&&w.Port==a.Name);string rule="1";if(a.Kind==SGWireKind.Data){int i=1;while(graph.Wires.Any(w=>w.To==b.Node.Id&&w.Rule=="input"+i)||project.Graphs.SelectMany(g=>g.Nodes).Any(n=>n.Key=="input"+i))i++;rule="input"+i;}selectedWire=new(){From=a.Node.Id,To=b.Node.Id,Kind=a.Kind,Port=a.Name,Rule=rule};graph.Wires.Add(selectedWire);selected=null;Changed();Inspect();Draw();}
             }else Message("Drop onto a compatible input port.");}
-            if(dragChanged){dirty=true;title.Text=project.Name+" *";dragChanged=false;}pending=null;drag=panning=false;canvas.ReleaseMouseCapture();Draw();
+            EndGesture();
         }
         SGCompiled Compile(){if(!int.TryParse(seed.Text,NumberStyles.Integer,Inv,out int s))throw new ArgumentException("Seed must be an integer.");project.Seed=s;return new SGCompiled(project);}
         void Validate(){try{var m=Compile();Message($"Valid · {m.Graphs.Count} graphs · {m.States.Count} shared states · {m.Charts.Count} metrics.");}catch(Exception ex){Message(ex.Message);}}
         public void Cancel(){debounce.Stop();active?.Cancel();active=null;}
-        void Reset(){Cancel();session=null;result=null;batch=null;RenderTrace();Draw();DrawChart();Message("Simulation reset.");}
-        void Step(){try{Cancel();batch=null;session??=new SGSession(Compile(),project.Seed,true,overrides);session.Step();result=session.Result();RenderTrace();Draw();DrawChart();Message(result.Status);}catch(Exception ex){Message(ex.Message);}}
-        async void Run(){Cancel();session=null;batch=null;try{var m=Compile();var values=new Dictionary<string,double>(overrides);var c=new CancellationTokenSource();active=c;int rev=revision;Message("Running one agent…");var r=await Task.Run(()=>SGSimulation.Run(m,m.Project.Seed,true,c.Token,values),c.Token);if(active!=c||revision!=rev)return;result=r;RenderTrace();Draw();DrawChart();Message(r.Status);}catch(OperationCanceledException){}catch(Exception ex){Message(ex.Message);}}
+        void Reset(){Cancel();session=null;result=null;batch=null;RenderTrace();RefreshNodeStates();DrawChart();Message("Simulation reset.");}
+        void Step(){try{Cancel();batch=null;session??=new SGSession(Compile(),project.Seed,true,overrides);session.Step();result=session.Result();RenderTrace();RefreshNodeStates();DrawChart();Message(result.Status);}catch(Exception ex){Message(ex.Message);}}
+        async void Run(){Cancel();session=null;batch=null;try{var m=Compile();var values=new Dictionary<string,double>(overrides);var c=new CancellationTokenSource();active=c;int rev=revision;Message("Running one agent…");var r=await Task.Run(()=>SGSimulation.Run(m,m.Project.Seed,true,c.Token,values),c.Token);if(active!=c||revision!=rev)return;result=r;RenderTrace();RefreshNodeStates();DrawChart();Message(r.Status);}catch(OperationCanceledException){}catch(Exception ex){Message(ex.Message);}}
         async void StartBatch(bool quick){Cancel();try{var m=Compile();int count=quick?100:int.Parse(runs.Text,Inv);if(count<1||count>10000)throw new ArgumentException("Agents: 1–10,000.");var values=new Dictionary<string,double>(overrides);var c=new CancellationTokenSource();active=c;int rev=revision;Message($"Simulating {count:N0} agents…");var b=await Task.Run(()=>SGSimulation.Batch(m,count,c.Token,values),c.Token);if(active!=c||revision!=rev)return;batch=b;DrawChart();Message($"Batch complete · {b.Finished}/{b.Runs} finished · {b.Success}/{b.Runs} successful.");}catch(OperationCanceledException){}catch(Exception ex){Message(ex.Message);}}
         void BuildParameters(){parameters.Children.Clear();parameters.Margin=new Thickness(6);parameters.Children.Add(Heading("Live parameters"));foreach(var n in project.Graphs.SelectMany(g=>g.Nodes).Where(n=>n.Kind==SGKind.Parameter&&double.IsFinite(n.Minimum)&&double.IsFinite(n.Maximum)&&n.Maximum>=n.Minimum)){double v=overrides.GetValueOrDefault(n.Key,n.Initial);var label=Small(n.Name+" · "+Number(v));parameters.Children.Add(label);var slider=new Slider{Minimum=n.Minimum,Maximum=n.Maximum,Value=Math.Clamp(v,n.Minimum,n.Maximum),IsEnabled=n.Maximum>n.Minimum,Margin=new Thickness(0,0,0,5),SmallChange=(n.Maximum-n.Minimum)/100};slider.ValueChanged+=(_,_)=>{overrides[n.Key]=slider.Value;label.Text=n.Name+" · "+Number(slider.Value);session=null;result=null;batch=null;DrawChart();debounce.Stop();debounce.Start();};parameters.Children.Add(slider);}
             string old=metric.SelectedItem as string??"";var all=project.Graphs.SelectMany(g=>g.Nodes).Where(n=>n.Kind==SGKind.Chart).Select(n=>n.Name).ToArray();metric.ItemsSource=all;metric.SelectedIndex=Array.IndexOf(all,old)>=0?Array.IndexOf(all,old):all.Length>0?0:-1;}

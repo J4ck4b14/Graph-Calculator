@@ -236,6 +236,14 @@ namespace GraphCalculator
         private bool _economyNodeMoved;
         private bool _economyFitPending = true;
         private bool _economyFitQueued;
+        private readonly MatrixTransform _economyViewTransform = new();
+        private readonly GeometryDrawing _economyGridMark = new() { Geometry = new EllipseGeometry(new Point(1,1), .85, .85) };
+        private DrawingBrush? _economyGridBrush;
+        private readonly Dictionary<Guid,List<UIElement>> _economyLinkVisuals = new();
+        private readonly Dictionary<Guid,List<(UIElement Visual,TranslateTransform Move)>> _economyNodeVisuals = new();
+        private System.Windows.Shapes.Path? _economyPreviewPath;
+        private bool _economyGestureRenderQueued;
+        private bool EconomyGraphVisible => _workspaceMode == WorkspaceMode.EconomyDesigner && (_systemsDesigner == null || !_showSystemsGraph);
         private sealed record EconomyPort(EconomyNode Node, bool Output);
 
         private Point EconomyScreenCenter => new(EconomyViewport.ActualWidth / 2, EconomyViewport.ActualHeight / 2);
@@ -247,21 +255,25 @@ namespace GraphCalculator
             if (EconomyCanvas == null || EconomyGridLayer == null || EconomyZoomText == null) return;
             double z = _economyCamera.Zoom;
             Point offset = _economyCamera.Offset;
-            EconomyCanvas.RenderTransform = new MatrixTransform(z, 0, 0, z, offset.X, offset.Y);
+            if (!ReferenceEquals(EconomyCanvas.RenderTransform, _economyViewTransform)) EconomyCanvas.RenderTransform = _economyViewTransform;
+            _economyViewTransform.Matrix = new Matrix(z, 0, 0, z, offset.X, offset.Y);
             EconomyZoomText.Text = $"{z:P0}";
             // Adapt the world grid instead of painting thousands of lines or scaling the UI overlays.
             double spacing = 24 * z;
             while (spacing < 15) spacing *= 2;
             while (spacing > 48) spacing /= 2;
-            var marks = new GeometryDrawing(ThemeBrush("GridLineBrush", Brushes.LightGray), null,
-                new EllipseGeometry(new Point(1, 1), 0.85, 0.85));
-            EconomyGridLayer.Background = new DrawingBrush(new DrawingGroup { Children = { marks } })
+            _economyGridMark.Brush = ThemeBrush("GridLineBrush", Brushes.LightGray);
+            if (_economyGridBrush == null)
             {
-                TileMode = TileMode.Tile, Stretch = Stretch.None,
-                ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, spacing, spacing),
-                ViewportUnits = BrushMappingMode.Absolute,
-                Viewport = new Rect(offset.X % spacing, offset.Y % spacing, spacing, spacing)
-            };
+                _economyGridBrush = new DrawingBrush(_economyGridMark)
+                {
+                    TileMode = TileMode.Tile, Stretch = Stretch.None,
+                    ViewboxUnits = BrushMappingMode.Absolute, ViewportUnits = BrushMappingMode.Absolute
+                };
+                EconomyGridLayer.Background = _economyGridBrush;
+            }
+            _economyGridBrush.Viewbox = new Rect(0, 0, spacing, spacing);
+            _economyGridBrush.Viewport = new Rect(offset.X % spacing, offset.Y % spacing, spacing, spacing);
         }
 
         private void QueueEconomyFit()
@@ -315,9 +327,11 @@ namespace GraphCalculator
         {
             if (EconomyGestureActive) return;
             _economyFitPending = false;
+            double previous = _economyCamera.Zoom;
             _economyCamera.ZoomAt(factor, anchor);
             UpdateEconomyCamera();
-            RenderEconomyDiagram();
+            if ((previous < .55) != (_economyCamera.Zoom < .55)) RenderEconomyDiagram();
+            else UpdateEconomyZoomDetails();
         }
         private void EconomyZoomIn_Click(object sender, RoutedEventArgs e) => ZoomEconomy(1.2, EconomyScreenCenter);
         private void EconomyZoomOut_Click(object sender, RoutedEventArgs e) => ZoomEconomy(1 / 1.2, EconomyScreenCenter);
@@ -478,7 +492,7 @@ namespace GraphCalculator
             {
                 if (e.LeftButton != MouseButtonState.Pressed) { FinishEconomyGesture(false); return; }
                 UpdateEconomyWireTarget(world);
-                RenderEconomyDiagram();
+                RequestEconomyGestureRender();
             }
             else if (_economyDragOrigins.Count > 0)
             {
@@ -491,7 +505,7 @@ namespace GraphCalculator
                     pair.Key.X = pair.Value.X + delta.X;
                     pair.Key.Y = pair.Value.Y + delta.Y;
                 }
-                RenderEconomyDiagram();
+                RequestEconomyGestureRender();
             }
             else
             {
@@ -856,7 +870,7 @@ namespace GraphCalculator
 
         private void EconomyVisualTimer_Tick(object? sender, EventArgs e)
         {
-            if (_economyPlaying || _workspaceMode != WorkspaceMode.EconomyDesigner || !IsLoaded) return;
+            if (_economyPlaying || !EconomyGraphVisible || !IsLoaded || EconomyGestureActive) return;
             double now = _economyClock.Elapsed.TotalSeconds;
             bool animateImmediate = _economyVisualPulses.Any(p => !p.UsesSimulationTime);
             _economyVisualPulses.RemoveAll(p => EconomyPulseProgress(p, now) > 1.25);
@@ -1237,9 +1251,10 @@ namespace GraphCalculator
 
         private void RenderEconomyDiagram()
         {
-            if (!IsLoaded || EconomyCanvas == null || _workspaceMode != WorkspaceMode.EconomyDesigner) return;
+            if (!IsLoaded || EconomyCanvas == null || !EconomyGraphVisible) return;
             if (_economyFitPending && EconomyViewport.IsVisible) QueueEconomyFit();
             EconomyCanvas.Children.Clear();
+            _economyNodeVisuals.Clear(); _economyLinkVisuals.Clear(); _economyPreviewPath = null;
             RenderEconomyResourceLegend();
             DrawEconomySubsystemFrames();
             double zoom = _economyCamera.Zoom;
@@ -1247,48 +1262,8 @@ namespace GraphCalculator
             var muted = ThemeBrush("MutedTextBrush", Brushes.DimGray);
             EconomyEmptyCanvasText.Visibility = EconomyNodes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-            foreach (EconomyLink link in EconomyLinks)
-            {
-                EconomyNode? source = EconomyNodes.FirstOrDefault(n => n.Id == link.SourceId);
-                EconomyNode? target = EconomyNodes.FirstOrDefault(n => n.Id == link.TargetId);
-                if (source == null || target == null || EconomyLinkIsInternalToCollapsedSubsystem(source, target)) continue;
-                EconomyWireCurve wire = EconomyWireFor(link, source, target);
-                Brush sourceBrush = EconomyResourceBrush(source.Resource);
-                Brush targetBrush = EconomyResourceBrush(target.Resource);
-                double actualRate = _economyLastFlowRates.TryGetValue(link.Id, out double measured) ? Math.Max(0, measured) : 0;
-                bool recipeVisual = IsEconomyRecipeLink(link);
-                double visualTraffic = Math.Max(actualRate, EconomyVisualTraffic(link.Id));
-                double thickness = 1.8 + Math.Min(3.5, Math.Log10(1 + visualTraffic) * 0.9);
-                double opacity = (link.IsEnabled || recipeVisual) ? 0.92 : 0.28;
-                bool selected = ReferenceEquals(link, _selectedEconomyLink);
-                bool conversionFlow = !source.Resource.Equals(target.Resource, StringComparison.OrdinalIgnoreCase);
-                AddEconomyResourceArrow(wire, sourceBrush, targetBrush, thickness, opacity, selected, link.Delay > 1e-9, conversionFlow);
-                AddEconomyFlowHitTarget(link, wire, thickness);
-                if (link.IsEnabled || recipeVisual) AddEconomyFlowPackets(link, wire, sourceBrush, targetBrush);
-
-                // Show readable compact labels when zoomed in; keep the complete route and rules in the tooltip.
-                if (!selected && zoom < 0.55) continue;
-                string rate = _economyLastFlowRates.ContainsKey(link.Id) ? NumberFormatting.FormatCompact(actualRate) + "/s" : link.RateExpression;
-                string resource = conversionFlow ? $"{source.Resource} → {target.Resource}" : source.Resource;
-                string timing = link.Interval > 0 ? $" · every {NumberFormatting.Format(link.Interval)}s" : string.Empty;
-                string chance = link.Chance < 0.999999 ? $" · {NumberFormatting.Format(link.Chance * 100)}%" : string.Empty;
-                string delay = link.Delay > 0 ? $" · +{NumberFormatting.Format(link.Delay)}s" : string.Empty;
-                string caption = string.IsNullOrWhiteSpace(link.Label) ? resource : link.Label;
-                var label = new Border
-                {
-                    Tag = link, Cursor = Cursors.Hand, CornerRadius = new CornerRadius(4), Padding = new Thickness(5, 2, 5, 2),
-                    Background = ThemeBrush("PanelBackgroundBrush", Brushes.White), BorderBrush = selected ? Brushes.DodgerBlue : ThemeBrush("BorderBrush", Brushes.LightGray),
-                    BorderThickness = new Thickness(1), Opacity = link.IsEnabled || recipeVisual ? 1 : .65,
-                    ToolTip = $"{source.Name} → {target.Name}\n{resource} · {rate}{timing}{chance}{delay}\n{link.Status}",
-                    Child = new TextBlock { Text = $"{caption} · {rate}{timing}{chance}{delay}", FontSize = 10, Foreground = foreground, MaxWidth = 210, TextTrimming = TextTrimming.CharacterEllipsis }
-                };
-                label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                Point mid = wire.At(0.5);
-                Canvas.SetLeft(label, mid.X - label.DesiredSize.Width / 2);
-                Canvas.SetTop(label, mid.Y - label.DesiredSize.Height - 5);
-                Panel.SetZIndex(label, 6);
-                EconomyCanvas.Children.Add(label);
-            }
+            var nodes = EconomyNodes.ToDictionary(n=>n.Id);
+            foreach (EconomyLink link in EconomyLinks) RenderEconomyLink(link,nodes,foreground,zoom);
 
             foreach (EconomyNode node in EconomyNodes)
             {
@@ -1352,10 +1327,153 @@ namespace GraphCalculator
                 Canvas.SetLeft(border, node.X);
                 Canvas.SetTop(border, node.Y);
                 Panel.SetZIndex(border, 20);
+                int firstNodeVisual = EconomyCanvas.Children.Count;
                 EconomyCanvas.Children.Add(border);
                 DrawEconomyInteractivePorts(node, resourceBrush);
+                var visuals = new List<(UIElement Visual,TranslateTransform Move)>();
+                for(int index=firstNodeVisual;index<EconomyCanvas.Children.Count;index++)
+                {
+                    var visual=EconomyCanvas.Children[index];var move=new TranslateTransform();
+                    visual.RenderTransform=move;visuals.Add((visual,move));
+                }
+                _economyNodeVisuals[node.Id]=visuals;
             }
             DrawEconomyWirePreview();
+        }
+
+        private void TrackEconomyLink(EconomyLink link,int first)
+        {
+            var visuals=new List<UIElement>();
+            for(int i=first;i<EconomyCanvas.Children.Count;i++)visuals.Add(EconomyCanvas.Children[i]);
+            _economyLinkVisuals[link.Id]=visuals;
+        }
+
+        private void RenderEconomyLink(EconomyLink link,IReadOnlyDictionary<Guid,EconomyNode> nodes,Brush foreground,double zoom)
+        {
+                if (!nodes.TryGetValue(link.SourceId, out var source) || !nodes.TryGetValue(link.TargetId, out var target) || EconomyLinkIsInternalToCollapsedSubsystem(source,target)) return;
+                int firstVisual = EconomyCanvas.Children.Count;
+                EconomyWireCurve wire = EconomyWireFor(link, source, target);
+                Brush sourceBrush = EconomyResourceBrush(source.Resource);
+                Brush targetBrush = EconomyResourceBrush(target.Resource);
+                double actualRate = _economyLastFlowRates.TryGetValue(link.Id, out double measured) ? Math.Max(0, measured) : 0;
+                bool recipeVisual = IsEconomyRecipeLink(link);
+                double visualTraffic = Math.Max(actualRate, EconomyVisualTraffic(link.Id));
+                double thickness = 1.8 + Math.Min(3.5, Math.Log10(1 + visualTraffic) * 0.9);
+                double opacity = (link.IsEnabled || recipeVisual) ? 0.92 : 0.28;
+                bool selected = ReferenceEquals(link, _selectedEconomyLink);
+                bool conversionFlow = !source.Resource.Equals(target.Resource, StringComparison.OrdinalIgnoreCase);
+                AddEconomyResourceArrow(wire, sourceBrush, targetBrush, thickness, opacity, selected, link.Delay > 1e-9, conversionFlow);
+                AddEconomyFlowHitTarget(link, wire, thickness);
+                if (link.IsEnabled || recipeVisual) AddEconomyFlowPackets(link, wire, sourceBrush, targetBrush);
+
+                // Show readable compact labels when zoomed in; keep the complete route and rules in the tooltip.
+                if (!selected && zoom < 0.55) { TrackEconomyLink(link,firstVisual); return; }
+                string rate = _economyLastFlowRates.ContainsKey(link.Id) ? NumberFormatting.FormatCompact(actualRate) + "/s" : link.RateExpression;
+                string resource = conversionFlow ? $"{source.Resource} → {target.Resource}" : source.Resource;
+                string timing = link.Interval > 0 ? $" · every {NumberFormatting.Format(link.Interval)}s" : string.Empty;
+                string chance = link.Chance < 0.999999 ? $" · {NumberFormatting.Format(link.Chance * 100)}%" : string.Empty;
+                string delay = link.Delay > 0 ? $" · +{NumberFormatting.Format(link.Delay)}s" : string.Empty;
+                string caption = string.IsNullOrWhiteSpace(link.Label) ? resource : link.Label;
+                var label = new Border
+                {
+                    Tag = link, Cursor = Cursors.Hand, CornerRadius = new CornerRadius(4), Padding = new Thickness(5, 2, 5, 2),
+                    Background = ThemeBrush("PanelBackgroundBrush", Brushes.White), BorderBrush = selected ? Brushes.DodgerBlue : ThemeBrush("BorderBrush", Brushes.LightGray),
+                    BorderThickness = new Thickness(1), Opacity = link.IsEnabled || recipeVisual ? 1 : .65,
+                    ToolTip = $"{source.Name} → {target.Name}\n{resource} · {rate}{timing}{chance}{delay}\n{link.Status}",
+                    Child = new TextBlock { Text = $"{caption} · {rate}{timing}{chance}{delay}", FontSize = 10, Foreground = foreground, MaxWidth = 210, TextTrimming = TextTrimming.CharacterEllipsis }
+                };
+                label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Point mid = wire.At(0.5);
+                Canvas.SetLeft(label, mid.X - label.DesiredSize.Width / 2);
+                Canvas.SetTop(label, mid.Y - label.DesiredSize.Height - 5);
+                Panel.SetZIndex(label, 6);
+                EconomyCanvas.Children.Add(label);
+                TrackEconomyLink(link,firstVisual);
+        }
+
+        private void UpdateEconomyZoomDetails()
+        {
+            double z=_economyCamera.Zoom;
+            foreach(var element in EconomyCanvas.Children)
+            {
+                if(element is Ellipse dot && dot.Tag is EconomyPort port)
+                {
+                    double size=Math.Clamp(13/Math.Sqrt(z),10,23);var p=EconomyNodePortPoint(port.Node,port.Output);
+                    dot.Width=dot.Height=size;Canvas.SetLeft(dot,p.X-size/2);Canvas.SetTop(dot,p.Y-size/2);
+                }
+                else if(element is System.Windows.Shapes.Path hit && hit.Tag is EconomyLink link)
+                {
+                    double traffic=Math.Max(_economyLastFlowRates.GetValueOrDefault(link.Id),EconomyVisualTraffic(link.Id));
+                    double thickness=1.8+Math.Min(3.5,Math.Log10(1+Math.Max(0,traffic))*.9);
+                    hit.StrokeThickness=Math.Max(14/z,thickness+8);
+                }
+            }
+        }
+
+        private void RequestEconomyGestureRender()
+        {
+            if(_economyGestureRenderQueued)return;
+            _economyGestureRenderQueued=true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Render,new Action(()=>
+            {
+                _economyGestureRenderQueued=false;
+                if(!EconomyGraphVisible||!EconomyGestureActive)return;
+                // Group frames and collapsed endpoints can depend on several nodes; keep their existing full-render path.
+                if(_economyDragOrigins.Count>0 && EconomySubsystems.Count==0)
+                {
+                    foreach(var pair in _economyDragOrigins)
+                    {
+                        if(!_economyNodeVisuals.TryGetValue(pair.Key.Id,out var visuals))continue;
+                        // RenderEconomyDiagram may have refreshed while simulation is running. Use the actual layout origin.
+                        foreach(var (visual,move) in visuals)
+                        {
+                            if(visual is Border) { move.X=pair.Key.X-Canvas.GetLeft(visual); move.Y=pair.Key.Y-Canvas.GetTop(visual); }
+                            else if(visual is Ellipse dot && dot.Tag is EconomyPort port)
+                            {
+                                Point p=EconomyNodePortPoint(port.Node,port.Output);
+                                move.X=p.X-dot.Width/2-Canvas.GetLeft(dot);
+                                move.Y=p.Y-dot.Height/2-Canvas.GetTop(dot);
+                            }
+                        }
+                    }
+                    var moved=_economyDragOrigins.Keys.Select(n=>n.Id).ToHashSet();
+                    var nodes=EconomyNodes.ToDictionary(n=>n.Id);
+                    var fg=ThemeBrush("TextBrush",Brushes.Black);
+                    foreach(var link in EconomyLinks.Where(l=>moved.Contains(l.SourceId)||moved.Contains(l.TargetId)))
+                    {
+                        if(_economyLinkVisuals.Remove(link.Id,out var old))foreach(var v in old)EconomyCanvas.Children.Remove(v);
+                        RenderEconomyLink(link,nodes,fg,_economyCamera.Zoom);
+                    }
+                }
+                else if(_economyWireStart!=null)
+                {
+                    // The preview and target outlines are live; the rest of the diagram is retained.
+                    foreach(var node in EconomyNodes)
+                    {
+                        if(!_economyNodeVisuals.TryGetValue(node.Id,out var visuals))continue;
+                        bool chosen=ReferenceEquals(node,_selectedEconomyNode)||_economySelectedNodeIds.Contains(node.Id);
+                        bool hover=ReferenceEquals(node,_economyWireHover);
+                        bool valid=hover&&EconomyWireIsValid(node);
+                        foreach(var (visual,_) in visuals)
+                        {
+                            if(visual is Border card)
+                            {
+                                card.BorderBrush=hover?(valid?Brushes.MediumSeaGreen:Brushes.IndianRed):chosen?Brushes.DodgerBlue:ThemeBrush("BorderBrush",Brushes.SlateGray);
+                                card.BorderThickness=new Thickness(chosen||hover?2:1);
+                            }
+                            else if(visual is Ellipse dot && dot.Tag is EconomyPort port)
+                            {
+                                bool active=_economyWireStart is EconomyPort start&&ReferenceEquals(start.Node,node)&&start.Output==port.Output;
+                                bool target=hover&&_economyWireStart is EconomyPort origin&&port.Output!=origin.Output;
+                                dot.Stroke=active?Brushes.DodgerBlue:target?(valid?Brushes.MediumSeaGreen:Brushes.IndianRed):EconomyResourceBrush(node.Resource);
+                                dot.StrokeThickness=active||target?3:2;
+                            }
+                        }
+                    }
+                    DrawEconomyWirePreview();
+                }
+                else if(_economyDragOrigins.Count>0)RenderEconomyDiagram();
+            }));
         }
 
         private void DrawEconomyInteractivePorts(EconomyNode node, Brush resourceBrush)
@@ -1369,7 +1487,7 @@ namespace GraphCalculator
                 Brush stroke = target ? (EconomyWireIsValid(node) ? Brushes.MediumSeaGreen : Brushes.IndianRed) : resourceBrush;
                 var ellipse = new Ellipse
                 {
-                    Width = size, Height = size, Fill = active || output ? resourceBrush : ThemeBrush("GraphBackgroundBrush", Brushes.White),
+                    Tag = new EconomyPort(node,output), Width = size, Height = size, Fill = active || output ? resourceBrush : ThemeBrush("GraphBackgroundBrush", Brushes.White),
                     Stroke = active ? Brushes.DodgerBlue : stroke, StrokeThickness = active || target ? 3 : 2,
                     ToolTip = $"{(output ? "Output" : "Input")} · {node.Resource}\nDrag to another node to connect", Cursor = Cursors.Cross
                 };
@@ -1387,14 +1505,13 @@ namespace GraphCalculator
             Point from = EconomyNodePortPoint(start.Node, start.Output);
             Point to = valid && _economyWireHover != null ? EconomyNodePortPoint(_economyWireHover, !start.Output) : _economyWirePointer;
             EconomyWireCurve curve = start.Output ? EconomyWireCurve.Create(from, to) : EconomyWireCurve.Create(to, from);
-            var wire = new System.Windows.Shapes.Path
+            if(_economyPreviewPath==null)
             {
-                Data = curve.Geometry(), Stroke = valid ? Brushes.MediumSeaGreen : _economyWireHover != null ? Brushes.IndianRed : EconomyResourceBrush(start.Node.Resource),
-                StrokeThickness = Math.Max(2, 2.5 / _economyCamera.Zoom), StrokeDashArray = new DoubleCollection { 5, 3 },
-                IsHitTestVisible = false, Opacity = .95
-            };
-            Panel.SetZIndex(wire, 40);
-            EconomyCanvas.Children.Add(wire);
+                _economyPreviewPath=new System.Windows.Shapes.Path { StrokeDashArray=new DoubleCollection {5,3},IsHitTestVisible=false,Opacity=.95 };
+                Panel.SetZIndex(_economyPreviewPath,40);EconomyCanvas.Children.Add(_economyPreviewPath);
+            }
+            _economyPreviewPath.Data=curve.Geometry();_economyPreviewPath.Stroke=valid?Brushes.MediumSeaGreen:_economyWireHover!=null?Brushes.IndianRed:EconomyResourceBrush(start.Node.Resource);
+            _economyPreviewPath.StrokeThickness=Math.Max(2,2.5/_economyCamera.Zoom);
         }
 
         private string? _economyLegendSignature;
