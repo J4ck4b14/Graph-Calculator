@@ -58,7 +58,8 @@ namespace GraphCalculator
     {
         const double NW=194,NH=110;
         static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
-        static readonly Brush Exec=new SolidColorBrush(Color.FromRgb(245,181,80)), Data=new SolidColorBrush(Color.FromRgb(100,164,244)), Resource=new SolidColorBrush(Color.FromRgb(55,204,173));
+        static Brush FrozenBrush(byte r,byte g,byte b){var brush=new SolidColorBrush(Color.FromRgb(r,g,b));brush.Freeze();return brush;}
+        static readonly Brush Exec=FrozenBrush(245,181,80), Data=FrozenBrush(100,164,244), Resource=FrozenBrush(55,204,173);
         SGProject project=SGExamples.AshenPass();
         SGGraph graph;
         SGNode? selected;
