@@ -42,6 +42,7 @@ jobs:
           "@ | Set-Content (Join-Path $testDir 'Regression.csproj')
           @'
           using GraphCalculator;
+          using System.Windows;
 
           var cases = new (string Expression, double Expected)[]
           {
@@ -187,7 +188,257 @@ jobs:
               string csv = SampledCurveExport.Unreal(new[] {(0d, 0d), (0.5, 2d), (1d, 3d)});
               Require(csv == "Name,0,0.5,1\r\nCurve,0,2,3\r\n");
           });
-          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17}; failures: {failures}");
+          Check("Economy camera round trip and cursor anchored zoom", () => {
+              var camera = new EconomyGraphCamera();
+              camera.PanTo(new Point(-330, 125));
+              var anchor = new Point(532, 182);
+              var world = camera.ToWorld(anchor);
+              camera.ZoomAt(1.7, anchor);
+              Near(camera.ToScreen(world).X, anchor.X); Near(camera.ToScreen(world).Y, anchor.Y);
+              var arbitrary = new Point(-182, 475);
+              var roundTrip = camera.ToWorld(camera.ToScreen(arbitrary));
+              Near(roundTrip.X, arbitrary.X); Near(roundTrip.Y, arbitrary.Y);
+          });
+          Check("Economy zoom clamps and ignores invalid factors", () => {
+              var camera = new EconomyGraphCamera();
+              var anchor = new Point(100, 100); var world = camera.ToWorld(anchor);
+              camera.ZoomAt(10000, anchor); Near(camera.Zoom, EconomyGraphCamera.MaxZoom);
+              camera.ZoomAt(0.00001, anchor); Near(camera.Zoom, EconomyGraphCamera.MinZoom);
+              camera.ZoomAt(double.NaN, anchor); Near(camera.Zoom, EconomyGraphCamera.MinZoom);
+              Near(camera.ToScreen(world).X, anchor.X); Near(camera.ToScreen(world).Y, anchor.Y);
+          });
+          Check("Economy fit frames bounds with negative node positions", () => {
+              var camera = new EconomyGraphCamera();
+              var bounds = new Rect(-300, -550, 1700, 1300);
+              camera.Fit(bounds, new Size(800, 600));
+              var a = camera.ToScreen(bounds.TopLeft); var b = camera.ToScreen(bounds.BottomRight);
+              Require(a.X >= 0 && a.Y >= 0 && b.X <= 800 && b.Y <= 600);
+              Near((a.X + b.X) / 2, 400); Near((a.Y + b.Y) / 2, 300);
+          });
+          Check("Economy fit empty resets camera safely", () => {
+              var camera = new EconomyGraphCamera();
+              camera.ZoomAt(2, new Point(100, 100)); camera.PanTo(new Point(-100, 1));
+              camera.Fit(Rect.Empty, new Size(800, 600));
+              Near(camera.Zoom, 1); Near(camera.Offset.X, 16); Near(camera.Offset.Y, 16);
+          });
+          Check("Economy directional connection rules", () => {
+              var source = new EconomyNode { Kind = EconomyNodeKind.Source, Resource = "Gold" };
+              var pool = new EconomyNode { Kind = EconomyNodeKind.Pool, Resource = "Gold" };
+              var sink = new EconomyNode { Kind = EconomyNodeKind.Sink, Resource = "XP" };
+              var action = new EconomyNode { Kind = EconomyNodeKind.Action };
+              var evt = new EconomyNode { Kind = EconomyNodeKind.Event };
+              Require(EconomyGraphCamera.CanConnect(source, pool) && EconomyGraphCamera.CanConnect(pool, sink));
+              Require(!EconomyGraphCamera.CanConnect(sink, pool) && !EconomyGraphCamera.CanConnect(pool, source));
+              Require(!EconomyGraphCamera.CanConnect(pool, evt) && !EconomyGraphCamera.CanConnect(pool, action));
+              Require(EconomyGraphCamera.CanConnect(action, pool) && !EconomyGraphCamera.CanConnect(pool, pool));
+          });
+          Check("Economy curved wire endpoints and split keep the path exact", () => {
+              var wire = EconomyWireCurve.Create(new Point(120, 40), new Point(-80, -110), 34);
+              Require(wire.At(0) == wire.Start && wire.At(1) == wire.End);
+              var (left, right) = wire.Split();
+              var mid = wire.At(0.5);
+              Near(left.End.X, mid.X); Near(left.End.Y, mid.Y);
+              Near(right.Start.X, mid.X); Near(right.Start.Y, mid.Y);
+              Near(left.At(0.5).X, wire.At(0.25).X); Near(left.At(0.5).Y, wire.At(0.25).Y);
+              Near(right.At(0.5).X, wire.At(0.75).X); Near(right.At(0.5).Y, wire.At(0.75).Y);
+          });
+          Check("Economy backward and parallel wires do not collapse into one line", () => {
+              var a = new Point(200, 80); var b = new Point(0, 80);
+              var reverse = EconomyWireCurve.Create(a, b);
+              Require(reverse.At(0.5).Y > a.Y);
+              var laneA = EconomyWireCurve.Create(a, b, -17);
+              var laneB = EconomyWireCurve.Create(a, b, 17);
+              Require(laneA.At(0.5).Y < laneB.At(0.5).Y);
+              Require(reverse.Tangent(1).Length > 0);
+          });
+          Check("Resource minimum unit accumulates demand without losing fractions", () => {
+              double carry = 0;
+              for (int i = 0; i < 9; i++) Near(EconomyGranularity.Accrue(0.1, 1, 100, ref carry), 0);
+              Near(EconomyGranularity.Accrue(0.1, 1, 100, ref carry), 1);
+              Near(carry, 0);
+              Near(EconomyGranularity.Whole(12.345, 0.01), 12.34);
+              Near(EconomyGranularity.Whole(12.345, 0), 12.345);
+          });
+          Check("Discrete settlement does not overdraw shared inventory or capacity", () => {
+              var a = Guid.NewGuid(); var b = Guid.NewGuid(); var c = Guid.NewGuid();
+              var first = Guid.NewGuid(); var second = Guid.NewGuid();
+              var intents = new[] {
+                  new EconomyTransferIntent(first, a, b, 0.5, 1, true, true, 1),
+                  new EconomyTransferIntent(second, a, c, 0.5, 1, true, true, 1)
+              };
+              var balance = new Dictionary<Guid,double> {[a]=1,[b]=0,[c]=0};
+              var caps = new Dictionary<Guid,double> {[a]=100,[b]=1,[c]=1};
+              var carry = new Dictionary<Guid,double>();
+              Near(EconomyGranularity.Settle(intents, balance, caps, carry, 0).Sum(), 0);
+              var settled = EconomyGranularity.Settle(intents, balance, caps, carry, 1);
+              Near(settled.Sum(), 1);
+              Require(settled.All(x => x == 0 || x == 1));
+          });
+          EconomySimulationModel GrainModel(double unit, double rate, double delay = 0, double efficiency = 1) {
+              var source = new EconomyNode { Kind = EconomyNodeKind.Source, Resource = "Gold" };
+              var pool = new EconomyNode { Kind = EconomyNodeKind.Pool, Resource = "Gold", InitialAmount = 0, Capacity = 100 };
+              var flow = new EconomyLink { SourceId = source.Id, TargetId = pool.Id, RateExpression = rate.ToString(System.Globalization.CultureInfo.InvariantCulture), Delay = delay, Efficiency = efficiency };
+              return EconomySimulationModel.Capture(new[] {source, pool}, new[] {flow}, Array.Empty<EconomyParameter>(), resourceStyles: new[] {new EconomyResourceStyle { Resource = "Gold", MinimumUnit = unit }});
+          }
+          Check("Discrete headless rate remains independent of small timesteps", () => {
+              var model = GrainModel(1, 0.25);
+              var id = model.Nodes[1].Id;
+              Near(EconomySimulationEngine.Run(model, 3.9, 0.1, 42).FinalAmounts[id], 0);
+              Near(EconomySimulationEngine.Run(model, 8, 0.1, 42).FinalAmounts[id], 2);
+              Near(EconomySimulationEngine.Run(model, 8, 0.07, 42).FinalAmounts[id], 2);
+          });
+          Check("Continuous economies preserve fractional balances", () => {
+              var model = GrainModel(0, 0.25);
+              Near(EconomySimulationEngine.Run(model, 3, 0.1, 42).FinalAmounts[model.Nodes[1].Id], 0.75);
+          });
+          Check("Fractional conversion output accrues until a complete destination unit exists", () => {
+              var model = GrainModel(1, 1, efficiency: 0.5);
+              var id = model.Nodes[1].Id;
+              Near(EconomySimulationEngine.Run(model, 1, 0.1, 42).FinalAmounts[id], 0);
+              Near(EconomySimulationEngine.Run(model, 2, 0.1, 42).FinalAmounts[id], 1);
+          });
+          Check("Delayed discrete resource transfer preserves the unit in transit", () => {
+              var model = GrainModel(1, 1, delay: 0.5);
+              var id = model.Nodes[1].Id;
+              var result = EconomySimulationEngine.Run(model, 1.1, 0.1, 42);
+              Near(result.FinalAmounts[id], 0);
+              Near(result.PendingAmount, 1);
+              Near(EconomySimulationEngine.Run(model, 1.6, 0.1, 42).FinalAmounts[id], 1);
+          });
+          Check("Discrete recipes accrue craft rate and use integral batch ingredients", () => {
+              Near(EconomyGranularity.CraftBatch(new[] {(0.5, 1d), (1d, 1d)}), 2);
+              var input = new EconomyNode { Kind = EconomyNodeKind.Pool, Resource = "Ore", InitialAmount = 10, Capacity = 100 };
+              var output = new EconomyNode { Kind = EconomyNodeKind.Pool, Resource = "Iron", InitialAmount = 0, Capacity = 100 };
+              var recipe = new EconomyRecipe { CraftRateExpression = "1" };
+              recipe.Inputs.Add(new EconomyRecipeItem { NodeId = input.Id, Resource = "Ore", Amount = 0.5 });
+              recipe.Outputs.Add(new EconomyRecipeItem { NodeId = output.Id, Resource = "Iron", Amount = 1 });
+              var model = EconomySimulationModel.Capture(new[]{input,output}, Array.Empty<EconomyLink>(), Array.Empty<EconomyParameter>(), new[]{recipe},
+                  new[]{new EconomyResourceStyle{Resource="Ore", MinimumUnit=1},new EconomyResourceStyle{Resource="Iron", MinimumUnit=1}});
+              var result = EconomySimulationEngine.Run(model, 2, 0.1, 42);
+              Near(result.FinalAmounts[input.Id], 9); Near(result.FinalAmounts[output.Id], 2);
+          });
+          Check("Resource minimum unit and accrual round-trip in saved data", () => {
+              var saved = new EconomyProjectFile();
+              saved.ResourceStyles.Add(new WorkspaceEconomyResourceStyle{Resource="Gold",MinimumUnit=1});
+              saved.Links.Add(new WorkspaceEconomyLink{FractionalDemand=0.25});
+              saved.Recipes.Add(new WorkspaceEconomyRecipe{FractionalDemand=0.5});
+              var restored = System.Text.Json.JsonSerializer.Deserialize<EconomyProjectFile>(System.Text.Json.JsonSerializer.Serialize(saved));
+              Near(restored!.ResourceStyles[0].MinimumUnit, 1); Near(restored.Links[0].FractionalDemand, 0.25); Near(restored.Recipes[0].FractionalDemand, 0.5);
+              Require(NumberFormatting.FormatCompact(150.1997001995) == "150.2");
+          });
+          SystemScenario SmallSystem(double a=0, double b=0)
+          {
+              var s=SystemScenario.Demo(); s.Options.Policy="No merchant";s.Options.Learning=0;s.Options.MaxDeaths=5;s.Options.MaxEvents=100;
+              s.Route=new(){new(){Id="a",Name="A",Enemy="guard"},new(){Id="b",Name="B",Enemy="archer"}};
+              foreach(var e in s.Enemies){e.HealthLoss=0;e.FloorRisk=0;}
+              s.Enemies.First(e=>e.Id=="guard").Risk=a;s.Enemies.First(e=>e.Id=="archer").Risk=b;
+              s.InitialGold=7;s.Rewards=new(){new(){Enemy="guard",Resource="Gold",Min=10,Max=10},new(){Enemy="archer",Resource="Gold",Min=20,Max=20}};return s;
+          }
+          Check("System scenario demo validates and JSON round-trips", () => {
+              var s=SystemScenario.Demo();s.Validate();var copy=s.Copy();copy.Validate();Require(copy.Route.Count==8&&copy.Enemies.Single(e=>e.Id=="sentinel").Phases==3);copy.InitialGold=99;Require(s.InitialGold!=copy.InitialGold);
+          });
+          Check("System independent and weighted rewards are exact and finite", () => {
+              var rules=new[]{new SystemReward{Resource="Gold",Min=0,Max=10},new SystemReward{Resource="Never",Min=1,Max=1,Chance=0},new SystemReward{Group="loot",Resource="A",Min=1,Max=1,Chance=1,Weight=60},new SystemReward{Group="loot",Resource="B",Min=1,Max=1,Chance=1,Weight=40}};
+              var random=new EconomyDeterministicRandom(9);int count=0;for(int i=0;i<1000;i++){var r=SystemSimulation.RollRewards(rules,random);Require(r.GetValueOrDefault("Gold")>=0&&r.GetValueOrDefault("Gold")<=10);Require(!r.ContainsKey("Never")&&r.GetValueOrDefault("A")+r.GetValueOrDefault("B")==1);if(r.ContainsKey("A"))count++;}Require(count>500&&count<700);
+          });
+          Check("System weighted multi-roll can select without replacement", () => {
+              var rules=new[]{new SystemReward{Group="loot",Resource="A",Min=1,Max=1},new SystemReward{Group="loot",Resource="B",Min=1,Max=1}};
+              foreach(var r in rules){r.Rolls=3;r.Unique=true;}var result=SystemSimulation.RollRewards(rules,new EconomyDeterministicRandom(42));Require(result["A"]==1&&result["B"]==1);
+          });
+          Check("System money conservation and deterministic trace", () => {
+              var s=SmallSystem(.25,.65);for(int i=0;i<64;i++){var r=SystemSimulation.Run(s,i,true);Require(s.InitialGold+r.GoldEarned==r.GoldSpent+r.GoldLost+r.Wallet+r.Grave);var q=SystemSimulation.Run(s,i,true);Require(r.Trace.SequenceEqual(q.Trace));}
+          });
+          Check("System death deposit can be recovered and lost on a prior encounter", () => {
+              var s=SmallSystem(.28,.65);bool recovered=false,lost=false;for(int i=0;i<300&&!(recovered&&lost);i++){var r=SystemSimulation.Run(s,i,true);recovered|=r.GoldRecovered>0&&r.Trace.Any(x=>x.EventType=="Recover");lost|=r.GoldLost>0; }Require(recovered&&lost);
+          });
+          Check("System persistent encounter does not repeat rewards after respawn", () => {
+              var s=SmallSystem(0,1);s.Enemies.First(e=>e.Id=="guard").Persistent=true;s.Options.MaxDeaths=3;var r=SystemSimulation.Run(s,2,true);Require(r.Deaths==3&&r.GoldEarned==10&&r.Trace.Count(x=>x.EventType=="Victory")==1&&r.Trace.Count(x=>x.EventType=="Skip")==2);
+          });
+          Check("System multi-phase enemy pays once on completion", () => {
+              var s=SmallSystem();s.Enemies.First(e=>e.Id=="archer").Phases=3;var r=SystemSimulation.Run(s,1,true);Require(r.Completed&&r.Battles==4&&r.GoldEarned==30&&r.Trace.Count(x=>x.EventType=="Phase won")==2);
+          });
+          Check("System merchant spends once and retains equipped gear", () => {
+              var s=SmallSystem(0,1);s.InitialGold=200;s.Options.Policy="Balanced";s.Options.MaxDeaths=2;var r=SystemSimulation.Run(s,2,true);Require(r.GoldSpent>0&&r.Weapon!="Travel sword"&&r.Trace.Count(x=>x.EventType=="Hub"&&x.Detail.Contains("Purchased"))==1);Require(s.InitialGold+r.GoldEarned==r.GoldSpent+r.GoldLost+r.Wallet+r.Grave);
+          });
+          Check("System risk responds to affinity, armor, learning and health", () => {
+              double initial=SystemSimulation.Risk(.3,.02,1,1,1,0,1,.2,0);Near(initial,.3);Require(SystemSimulation.Risk(.3,.02,1,1,2,0,1,.2,0)<initial);Require(SystemSimulation.Risk(.3,.02,1,1,1,.4,1,.2,0)<initial);Require(SystemSimulation.Risk(.3,.02,1,1,1,0,.4,.2,0)>initial);Require(SystemSimulation.Risk(.3,.02,1,1,1,0,1,.2,20)<initial);
+          });
+          Check("System batch monotonic reach and reproducibility", () => {
+              var s=SystemScenario.Demo();var a=SystemSimulation.Batch(s,50);var b=SystemSimulation.Batch(s,50);Near(a.Completion,b.Completion);Near(a.MeanDeaths,b.MeanDeaths);Near(a.Completion,a.Reach[^1]);Require(a.Reach.Zip(a.Reach.Skip(1),(x,y)=>x>=y).All(x=>x));Require(a.FirstTripReach.Zip(a.Reach,(x,y)=>x<=y).All(x=>x));
+          });
+          Check("System model rejects invalid references and weighted chances", () => {
+              var s=SystemScenario.Demo();s.Route[0].Enemy="missing";Reject(s.Validate);s=SystemScenario.Demo();s.Rewards.First(x=>x.Group=="loot").Chance=.9;Reject(s.Validate);
+          });
+          Check("System batch cancellation is propagated", () => {
+              using var cts=new CancellationTokenSource();cts.Cancel();try{SystemSimulation.Batch(SystemScenario.Demo(),10,cts.Token);}catch(OperationCanceledException){return;}throw new Exception("Cancelled run completed");
+          });
+          Check("Systems graph weighted loot validates and respects discrete units", () => {
+              var model=new SGCompiled(SGExamples.Loot());int hits=0;
+              for(int i=0;i<1500;i++){var r=SGSimulation.Run(model,i);Require(r.Finished&&r.Success);double g=r.State["gold"];Require(g>=0&&g<=10&&g==Math.Floor(g));double items=Enumerable.Range(0,4).Sum(j=>r.State["loot"+j]);Require(items==0||items==1);hits+=(int)items;}Require(hits>35&&hits<130);
+          });
+          Check("Systems graph deterministic random sequences and trace", () => {
+              var model=new SGCompiled(SGExamples.Loot());var a=SGSimulation.Run(model,123,true);var b=SGSimulation.Run(model,123,true);Require(a.State.SequenceEqual(b.State));Require(a.Trace.Select(t=>t.Detail).SequenceEqual(b.Trace.Select(t=>t.Detail)));
+          });
+          Check("Systems graph editable route completes without accounting errors", () => {
+              var model=new SGCompiled(SGExamples.AshenPass());for(int i=0;i<12;i++){var r=SGSimulation.Run(model,i,true);Require(r.Finished&&!r.Status.StartsWith("Error:"));Near(r.Metrics["Accounting error"],0);Require(r.State["gold"]>=0&&r.State["grave"]>=0);Require(r.State["deaths"]<=30);}
+          });
+          Check("Systems graph example JSON round trip", () => {
+              var p=SGExamples.AshenPass();var copy=p.Copy();Require(copy.Graphs.Count==8);var a=SGSimulation.Run(new SGCompiled(p),55);var b=SGSimulation.Run(new SGCompiled(copy),55);Require(a.State.SequenceEqual(b.State));
+          });
+          Check("Systems graph atomic transaction blocks without partial credit", () => {
+              var p=SGExamples.Loot();var gold=p.RootGraph.Nodes.Single(n=>n.Key=="gold");gold.Maximum=0;var source=p.RootGraph.Nodes.Single(n=>n.Name=="Gold reward");var expr=p.RootGraph.Nodes.Single(n=>n.Kind==SGKind.Expression);expr.Formula="1";var fail=new SGNode{Kind=SGKind.Stop,Name="Blocked",Formula="0"};p.RootGraph.Nodes.Add(fail);p.RootGraph.Wires.Add(new(){From=source.Id,To=fail.Id,Port="Blocked"});var r=SGSimulation.Run(new SGCompiled(p),1);Require(r.Finished&&!r.Success&&r.State["gold"]==0);
+          });
+          Check("Systems graph invalid wire is rejected", () => {
+              var p=SGExamples.Loot();p.RootGraph.Wires[0].To="missing";Reject(()=>{_ = new SGCompiled(p);});
+          });
+          Check("Systems graph batch reproducibility and quantiles", () => {
+              var model=new SGCompiled(SGExamples.Loot());var a=SGSimulation.Batch(model,100);var b=SGSimulation.Batch(model,100);Require(a.Success==100&&a.Finished==100);Require(a.Distributions["Gold per defeat"].SequenceEqual(b.Distributions["Gold per defeat"]));var q=a.Metrics["Gold per defeat"];Require(q.Min<=q.P10&&q.P10<=q.Median&&q.Median<=q.P90&&q.P90<=q.Max);
+          });
+          Check("Systems graph cancellation is propagated", () => {
+              using var cts=new CancellationTokenSource();cts.Cancel();try{SGSimulation.Batch(new SGCompiled(SGExamples.Loot()),10,cts.Token);}catch(OperationCanceledException){return;}throw new Exception("Cancelled run completed");
+          });
+          // WPF's retained visual tree can be exercised on an STA without displaying a window.
+          void Sta(Action action)
+          {
+              Exception? error=null;
+              var thread=new System.Threading.Thread(()=>{try{action();}catch(Exception ex){error=ex;}});
+              thread.SetApartmentState(System.Threading.ApartmentState.STA);
+              thread.Start();thread.Join();if(error!=null)throw new Exception("WPF interaction regression: "+error.Message,error);
+          }
+          object? Field(object obj,string name)=>obj.GetType().GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic)!.GetValue(obj);
+          object? Invoke(object obj,string name,params object[] args)=>obj.GetType().GetMethod(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic)!.Invoke(obj,args);
+          void SetField(object obj,string name,object value)=>obj.GetType().GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.SetValue(obj,value);
+          SystemsDesignerControl Editor()
+          {
+              var control=new SystemsDesignerControl(()=>{});
+              control.Measure(new Size(1600,950));control.Arrange(new Rect(0,0,1600,950));control.UpdateLayout();
+              Invoke(control,"Fit");control.UpdateLayout();return control;
+          }
+          Check("Systems canvas retains node and wire visuals during 500 camera updates",()=>Sta(()=>{
+              var control=Editor();var nodeLayer=(System.Windows.Controls.Canvas)Field(control,"nodeLayer")!;var wireLayer=(System.Windows.Controls.Canvas)Field(control,"wireLayer")!;
+              var nodes=nodeLayer.Children.Cast<UIElement>().ToArray();var wires=wireLayer.Children.Cast<UIElement>().ToArray();
+              var viewport=(System.Windows.Controls.Grid)Field(control,"canvas")!;var transform=(System.Windows.Media.MatrixTransform)Field(control,"cameraTransform")!;
+              Require(nodes.Length>0&&wires.Length>0&&viewport.Children.Count==3);
+              for(int i=0;i<500;i++){SetField(control,"ox",i*13d);SetField(control,"oy",-i*7d);Invoke(control,"UpdateCamera",false);}
+              for(int i=0;i<12;i++){Invoke(control,"ZoomAt",1.14,new Point(250,120));Invoke(control,"ZoomAt",1/1.14,new Point(250,120));}
+              Require(nodes.SequenceEqual(nodeLayer.Children.Cast<UIElement>()));Require(wires.SequenceEqual(wireLayer.Children.Cast<UIElement>()));Require(ReferenceEquals(transform,Field(control,"cameraTransform")));Near(transform.Matrix.OffsetX,499*13d);Near(transform.Matrix.OffsetY,-499*7d);
+          }));
+          Check("Systems canvas drag changes only incident wire geometry and preserves visual identity",()=>Sta(()=>{
+              var control=Editor();var graph=(SGGraph)Field(control,"graph")!;var views=(System.Collections.IDictionary)Field(control,"wireViews")!;
+              var node=graph.Nodes.First(n=>graph.Wires.Any(w=>w.From==n.Id||w.To==n.Id)&&graph.Wires.Any(w=>w.From!=n.Id&&w.To!=n.Id));
+              var related=graph.Wires.First(w=>w.From==node.Id||w.To==node.Id);var unrelated=graph.Wires.First(w=>w.From!=node.Id&&w.To!=node.Id);
+              var a=(System.Windows.Shapes.Path)Field(views[related]!,"Line")!;var b=(System.Windows.Shapes.Path)Field(views[unrelated]!,"Line")!;var beforeA=a.Data;var beforeB=b.Data;
+              var nodeViews=(System.Collections.IDictionary)Field(control,"nodeViews")!;var root=Field(nodeViews[node.Id]!,"Root");
+              node.X+=137;node.Y-=80;Invoke(control,"MoveNodeVisual",node);
+              Require(ReferenceEquals(root,Field(nodeViews[node.Id]!,"Root")));Require(!ReferenceEquals(beforeA,a.Data));Require(ReferenceEquals(beforeB,b.Data));
+              var move=(System.Windows.Media.TranslateTransform)Field(nodeViews[node.Id]!,"Move")!;Near(move.X,137);Near(move.Y,-80);
+          }));
+          Check("Systems canvas zoom remains cursor anchored",()=>Sta(()=>{
+              var control=Editor();var matrix=(System.Windows.Media.MatrixTransform)Field(control,"cameraTransform")!;var anchorPoint=new Point(180,125);
+              var inv=matrix.Matrix;inv.Invert();var point=inv.Transform(anchorPoint);Invoke(control,"ZoomAt",1.25,anchorPoint);
+              var after=matrix.Matrix.Transform(point);Near(after.X,anchorPoint.X);Near(after.Y,anchorPoint.Y);
+          }));
+          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17 + 7 + 8 + 12 + 8 + 3}; failures: {failures}");
           return failures == 0 ? 0 : 1;
           '@ | Set-Content (Join-Path $testDir 'Program.cs')
           dotnet run --project (Join-Path $testDir 'Regression.csproj') --configuration Release

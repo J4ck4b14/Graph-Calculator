@@ -10,7 +10,8 @@ namespace GraphCalculator
         string Name,
         string Resource,
         double InitialAmount,
-        double Capacity);
+        double Capacity,
+        double MinimumUnit = 0);
 
     public sealed record EconomyLinkSpec(
         Guid Id,
@@ -47,13 +48,16 @@ namespace GraphCalculator
             IEnumerable<EconomyNode> nodes,
             IEnumerable<EconomyLink> links,
             IEnumerable<EconomyParameter> parameters,
-            IEnumerable<EconomyRecipe>? recipes = null)
+            IEnumerable<EconomyRecipe>? recipes = null,
+            IEnumerable<EconomyResourceStyle>? resourceStyles = null)
         {
+            var units = (resourceStyles ?? Enumerable.Empty<EconomyResourceStyle>()).GroupBy(r => r.Resource, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => EconomyGranularity.NormalizeUnit(g.First().MinimumUnit), StringComparer.OrdinalIgnoreCase);
             var model = new EconomySimulationModel
             {
                 Nodes = nodes.Select(n => new EconomyNodeSpec(
                     n.Id, n.Kind, n.Name, n.Resource, n.InitialAmount,
-                    n.IsStorage && double.IsFinite(n.Capacity) ? Math.Max(0.0001, n.Capacity) : double.PositiveInfinity)).ToList(),
+                    n.IsStorage && double.IsFinite(n.Capacity) ? Math.Max(0.0001, n.Capacity) : double.PositiveInfinity, units.GetValueOrDefault(n.Resource))).ToList(),
                 Parameters = parameters.ToDictionary(p => p.Name, p => p.Value, StringComparer.OrdinalIgnoreCase)
             };
 
@@ -172,6 +176,99 @@ namespace GraphCalculator
         }
     }
 
+    public readonly record struct EconomyTransferIntent(Guid LinkId, Guid SourceId, Guid TargetId,
+        double Requested, double Efficiency, bool SourceStorage, bool ImmediateTargetStorage, double MinimumUnit);
+
+    public static class EconomyGranularity
+    {
+        public static double NormalizeUnit(double unit) => double.IsFinite(unit) && unit >= 1e-9 && unit <= 1e12 ? unit : 0;
+
+        public static double Whole(double value, double unit)
+        {
+            unit = NormalizeUnit(unit);
+            if (unit == 0 || !double.IsFinite(value)) return value;
+            if (value <= 0) return 0;
+            double count = value / unit;
+            // Accept tiny binary floating-point representation error at an exact multiple.
+            double nearest = Math.Round(count);
+            if (Math.Abs(count - nearest) <= Math.Min(1e-7, 4e-15 * Math.Max(1, count))) count = nearest;
+            return Math.Floor(count) * unit;
+        }
+
+        public static double Accrue(double requested, double unit, double limit, ref double remainder)
+        {
+            unit = NormalizeUnit(unit);
+            if (unit == 0) { remainder = 0; return Math.Max(0, Math.Min(requested, limit)); }
+            double total = Math.Max(0, requested) + Math.Clamp(double.IsFinite(remainder) ? remainder : 0, 0, unit);
+            if (!double.IsFinite(total)) { remainder = 0; return 0; }
+            double whole = Whole(total, unit);
+            remainder = Math.Clamp(total - whole, 0, unit);
+            // The unfulfilled *whole* part is a blocked demand, not an IOU.
+            return Math.Max(0, Math.Min(whole, Whole(Math.Max(0, limit), unit)));
+        }
+
+        // Continuous proposals have already shared availability/room proportionally.
+        // Settle those first, then settle accumulated whole source units without exceeding either bound.
+        public static long Rotation(double time) => EconomyDeterministicRandom.DeriveSeed(BitConverter.DoubleToInt64Bits(time), Guid.Empty);
+
+        public static double[] Settle(IReadOnlyList<EconomyTransferIntent> intents,
+            IReadOnlyDictionary<Guid, double> balances, IReadOnlyDictionary<Guid, double> capacities,
+            IDictionary<Guid, double> remainders, long rotation)
+        {
+            var available = balances.ToDictionary(p => p.Key, p => p.Value);
+            var room = capacities.ToDictionary(p => p.Key, p => Math.Max(0, p.Value - balances.GetValueOrDefault(p.Key)));
+            var result = new double[intents.Count];
+            void Use(int i, double value)
+            {
+                var p = intents[i];
+                result[i] = value;
+                if (p.SourceStorage) available[p.SourceId] = Math.Max(0, available[p.SourceId] - value);
+                if (p.ImmediateTargetStorage) room[p.TargetId] = Math.Max(0, room[p.TargetId] - value * p.Efficiency);
+            }
+            for (int i = 0; i < intents.Count; i++)
+                if (NormalizeUnit(intents[i].MinimumUnit) == 0) Use(i, intents[i].Requested);
+            var discrete = Enumerable.Range(0, intents.Count).Where(i => NormalizeUnit(intents[i].MinimumUnit) > 0)
+                .OrderBy(i => intents[i].LinkId).ToArray();
+            int offset = discrete.Length == 0 ? 0 : (int)((ulong)rotation % (ulong)discrete.Length);
+            for (int k = 0; k < discrete.Length; k++)
+            {
+                int i = discrete[(offset + k) % discrete.Length];
+                var p = intents[i];
+                double limit = p.SourceStorage ? available[p.SourceId] : double.PositiveInfinity;
+                if (p.ImmediateTargetStorage && p.Efficiency > 0) limit = Math.Min(limit, room[p.TargetId] / p.Efficiency);
+                double remainder = remainders.TryGetValue(p.LinkId, out double previous) ? previous : 0;
+                double amount = Accrue(p.Requested, p.MinimumUnit, limit, ref remainder);
+                remainders[p.LinkId] = remainder;
+                Use(i, amount);
+            }
+            return result;
+        }
+
+        // Atomic recipes touching a discrete resource run in whole batches of crafts.
+        // A 0.5-unit ingredient with a one-unit minimum needs two crafts, for example.
+        public static double CraftBatch(IEnumerable<(double Amount, double Unit)> items)
+        {
+            long batch = 1;
+            bool discrete = false;
+            foreach (var (amount, rawUnit) in items)
+            {
+                double unit = NormalizeUnit(rawUnit);
+                if (unit == 0 || amount == 0) continue;
+                if (!double.IsFinite(amount) || amount < 0) return double.PositiveInfinity;
+                discrete = true;
+                double ratio = amount / unit;
+                int denominator = 1;
+                while (denominator <= 1000 && (Math.Round(ratio * denominator) < 1 || Math.Abs(ratio * denominator - Math.Round(ratio * denominator)) > 1e-8)) denominator++;
+                if (denominator > 1000) return double.PositiveInfinity;
+                long a = batch, b = denominator;
+                while (b != 0) { long t = a % b; a = b; b = t; }
+                batch = batch / a * denominator;
+                if (batch > 1_000_000) return double.PositiveInfinity;
+            }
+            return discrete ? batch : 0;
+        }
+    }
+
     public static class EconomySimulationEngine
     {
         private sealed record Pending(Guid LinkId, Guid TargetId, double DueTime, double Amount);
@@ -197,8 +294,8 @@ namespace GraphCalculator
             {
                 double initial = IsStorage(node.Kind) ? Math.Clamp(node.InitialAmount, 0, node.Capacity) : 0;
                 amount[node.Id] = initial;
-                minAmount[node.Id] = initial;
-                maxAmount[node.Id] = initial;
+                minAmount[node.Id] = EconomyGranularity.Whole(initial, node.MinimumUnit);
+                maxAmount[node.Id] = minAmount[node.Id];
             }
 
             var parameters = new Dictionary<string, double>(model.Parameters, StringComparer.OrdinalIgnoreCase);
@@ -211,6 +308,9 @@ namespace GraphCalculator
                 l => new EconomyDeterministicRandom(EconomyDeterministicRandom.DeriveSeed(seed, l.Id)));
             var nextActivation = model.Links.ToDictionary(l => l.Id, l => Math.Max(0, l.StartTime));
             var pending = new List<Pending>();
+            var remainders = new Dictionary<Guid, double>();
+            var recipeRemainders = new Dictionary<Guid, double>();
+            var capacities = model.Nodes.ToDictionary(n => n.Id, n => n.Capacity);
             var starved = new HashSet<Guid>();
             var capped = new HashSet<Guid>();
             double time = 0;
@@ -233,17 +333,23 @@ namespace GraphCalculator
                     double craftRate;
                     try { craftRate = recipe.CraftRate.Evaluate(vars); } catch { continue; }
                     if (!double.IsFinite(craftRate) || craftRate <= 0) continue;
-                    double crafts = craftRate * step;
+                    double desired = craftRate * step;
+                    double crafts = double.PositiveInfinity;
+                    double batch = EconomyGranularity.CraftBatch(recipe.Inputs.Concat(recipe.Outputs).Select(i => (i.Amount, nodes.TryGetValue(i.NodeId, out var n) ? n.MinimumUnit : 0)));
+                    if (!double.IsFinite(batch)) continue;
                     foreach (EconomyRecipeItemSpec input in recipe.Inputs)
                     {
                         if (!amount.TryGetValue(input.NodeId, out double have) || input.Amount <= 0) { crafts = 0; break; }
-                        crafts = Math.Min(crafts, have / input.Amount);
+                        crafts = Math.Min(crafts, EconomyGranularity.Whole(have, nodes[input.NodeId].MinimumUnit) / input.Amount);
                     }
                     foreach (EconomyRecipeItemSpec output in recipe.Outputs)
                     {
                         if (!nodes.TryGetValue(output.NodeId, out EconomyNodeSpec? target) || output.Amount <= 0) continue;
                         if (IsStorage(target.Kind)) crafts = Math.Min(crafts, Math.Max(0, target.Capacity - amount[target.Id]) / output.Amount);
                     }
+                    double carry = recipeRemainders.GetValueOrDefault(recipe.Id);
+                    crafts = EconomyGranularity.Accrue(desired, batch, crafts, ref carry);
+                    recipeRemainders[recipe.Id] = carry;
                     if (crafts <= 1e-12) continue;
                     foreach (EconomyRecipeItemSpec input in recipe.Inputs)
                     {
@@ -296,7 +402,7 @@ namespace GraphCalculator
                 foreach (var group in proposals.Where(p => IsStorage(p.Source.Kind)).GroupBy(p => p.Source.Id))
                 {
                     double total = group.Sum(p => p.Requested);
-                    double available = snapshot[group.Key];
+                    double available = EconomyGranularity.Whole(snapshot[group.Key], group.First().Source.MinimumUnit);
                     if (total <= available || total <= 1e-12) continue;
                     starved.Add(group.Key);
                     double scale = available / total;
@@ -317,8 +423,18 @@ namespace GraphCalculator
                             proposals[i] = proposals[i] with { Requested = proposals[i].Requested * scale };
                 }
 
+                if (proposals.Any(p => p.Source.MinimumUnit > 0))
+                {
+                    var intents = proposals.Select(p => new EconomyTransferIntent(p.Link.Id, p.Source.Id, p.Target.Id,
+                        p.Requested, p.Link.Efficiency, IsStorage(p.Source.Kind), p.Link.Delay <= 1e-9 && IsStorage(p.Target.Kind),
+                        p.Source.MinimumUnit)).ToList();
+                    double[] accepted = EconomyGranularity.Settle(intents, snapshot, capacities, remainders, EconomyGranularity.Rotation(stepEnd));
+                    for (int i = 0; i < proposals.Count; i++) proposals[i] = proposals[i] with { Requested = accepted[i] };
+                }
+
                 foreach (Proposal proposal in proposals)
                 {
+                    if (proposal.Requested <= 0) continue;
                     double taken = proposal.Requested;
                     double delivered = taken * proposal.Link.Efficiency;
                     if (IsStorage(proposal.Source.Kind)) amount[proposal.Source.Id] = Math.Max(0, amount[proposal.Source.Id] - taken);
@@ -344,7 +460,7 @@ namespace GraphCalculator
                 time = stepEnd;
                 foreach (EconomyNodeSpec node in model.Nodes)
                 {
-                    double value = amount[node.Id];
+                    double value = EconomyGranularity.Whole(amount[node.Id], node.MinimumUnit);
                     minAmount[node.Id] = Math.Min(minAmount[node.Id], value);
                     maxAmount[node.Id] = Math.Max(maxAmount[node.Id], value);
                     if (IsStorage(node.Kind))
@@ -363,7 +479,7 @@ namespace GraphCalculator
                 StepLimitHit = limitHit,
                 PendingTransferCount = pending.Count,
                 PendingAmount = pending.Sum(p => p.Amount),
-                FinalAmounts = amount,
+                FinalAmounts = model.Nodes.ToDictionary(n => n.Id, n => EconomyGranularity.Whole(amount[n.Id], n.MinimumUnit)),
                 MinimumAmounts = minAmount,
                 MaximumAmounts = maxAmount,
                 StarvedNodes = starved,
@@ -384,7 +500,7 @@ namespace GraphCalculator
             int cohortIndex,
             List<Proposal> proposals)
         {
-            var vars = BuildVariables(parameters, eventTime, span, snapshot[source.Id], snapshot[target.Id], source.Capacity, target.Capacity, random, runIndex, cohortIndex);
+            var vars = BuildVariables(parameters, eventTime, span, EconomyGranularity.Whole(snapshot[source.Id], source.MinimumUnit), EconomyGranularity.Whole(snapshot[target.Id], target.MinimumUnit), EconomyGranularity.Whole(source.Capacity, source.MinimumUnit), EconomyGranularity.Whole(target.Capacity, target.MinimumUnit), random, runIndex, cohortIndex);
             double condition;
             try { condition = link.Condition.Evaluate(vars); }
             catch { return; }

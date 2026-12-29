@@ -68,6 +68,7 @@ namespace GraphCalculator
         public string ColorHex { get => _colorHex; set { _colorHex = string.IsNullOrWhiteSpace(value) ? "#4169E1" : value.Trim(); OnPropertyChanged(); } }
         public string Icon { get => _icon; set { _icon = string.IsNullOrWhiteSpace(value) ? "●" : value.Trim(); OnPropertyChanged(); } }
         public string Unit { get => _unit; set { _unit = value ?? string.Empty; OnPropertyChanged(); } }
+        public double MinimumUnit { get; set; }
         public override string ToString() => Resource;
         public event PropertyChangedEventHandler? PropertyChanged;
         private void OnPropertyChanged([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
@@ -80,6 +81,7 @@ namespace GraphCalculator
         private bool _isEnabled = true;
         public Guid Id { get; set; } = Guid.NewGuid();
         public Guid ConverterNodeId { get; set; }
+        public double FractionalDemand { get; set; }
         public string Name { get => _name; set { _name = string.IsNullOrWhiteSpace(value) ? "Recipe" : value.Trim(); OnPropertyChanged(); } }
         public string CraftRateExpression { get => _craftRateExpression; set { _craftRateExpression = string.IsNullOrWhiteSpace(value) ? "1" : value; OnPropertyChanged(); } }
         public bool IsEnabled { get => _isEnabled; set { if (_isEnabled == value) return; _isEnabled = value; OnPropertyChanged(); } }

@@ -232,11 +232,11 @@ namespace GraphCalculator
                 CurveChannelsComboBox.SelectedItem = _activeCurveChannel;
                 LoadActiveCurveChannel();
 
+                foreach (WorkspaceEconomyResourceStyle item in (state.EconomyResourceStyles).GroupBy(r => r.Resource, StringComparer.OrdinalIgnoreCase).Select(g => g.Last())) EconomyResourceStyles.Add(FromWorkspaceResourceStyle(item));
                 foreach (WorkspaceEconomyNode item in state.EconomyNodes) EconomyNodes.Add(FromWorkspaceEconomyNode(item));
                 foreach (WorkspaceEconomyLink item in state.EconomyLinks) EconomyLinks.Add(FromWorkspaceEconomyLink(item));
                 foreach (WorkspaceEconomySubsystem item in state.EconomySubsystems) EconomySubsystems.Add(FromWorkspaceSubsystem(item));
                 foreach (WorkspaceEconomyRecipe item in state.EconomyRecipes) EconomyRecipes.Add(FromWorkspaceRecipe(item));
-                foreach (WorkspaceEconomyResourceStyle item in state.EconomyResourceStyles) EconomyResourceStyles.Add(FromWorkspaceResourceStyle(item));
                 _economyTime = Math.Max(0, state.EconomyTime);
                 SyncEconomyParameters();
                 foreach (WorkspaceEconomyParameter source in state.EconomyParameters)
@@ -590,16 +590,6 @@ namespace GraphCalculator
             if (!_economyPlaying) EconomySimulationStep(ReadEconomyDt(), render: true);
         }
 
-        private void EconomySelectNodeForMultiEdit(EconomyNode node)
-        {
-            bool ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
-            if (!ctrl) _economySelectedNodeIds.Clear();
-            if (ctrl && _economySelectedNodeIds.Contains(node.Id)) _economySelectedNodeIds.Remove(node.Id);
-            else _economySelectedNodeIds.Add(node.Id);
-            _selectedEconomyNode = node;
-            UpdateEconomyInspector();
-        }
-
         private IReadOnlyList<EconomyNode> SelectedEconomyNodes()
         {
             if (_economySelectedNodeIds.Count == 0 && _selectedEconomyNode != null) return [_selectedEconomyNode];
@@ -613,6 +603,7 @@ namespace GraphCalculator
             _economySelectedNodeIds.Clear();
             foreach (EconomyNode node in EconomyNodes.Where(n => !IsEconomyNodeHidden(n))) _economySelectedNodeIds.Add(node.Id);
             _selectedEconomyNode = EconomyNodes.FirstOrDefault(n => _economySelectedNodeIds.Contains(n.Id));
+            _selectedEconomyLink = null; EconomyLinksListBox.SelectedItem = null;
             RenderEconomyDiagram(); UpdateEconomyInspector();
         }
 
@@ -768,42 +759,10 @@ namespace GraphCalculator
 
         private bool IsEconomyNodeHidden(EconomyNode node) => node.SubsystemId is Guid id && EconomySubsystems.FirstOrDefault(g => g.Id == id)?.IsCollapsed == true;
 
-        private bool TryGetEconomyVisualAnchor(EconomyNode node, out double x, out double y, out string visualName)
-        {
-            if (node.SubsystemId is Guid id && EconomySubsystems.FirstOrDefault(g => g.Id == id) is EconomySubsystem group && group.IsCollapsed)
-            {
-                List<EconomyNode> members = EconomyNodes.Where(n => n.SubsystemId == group.Id).ToList();
-                if (members.Count > 0)
-                {
-                    double minX = members.Min(n => n.X), minY = members.Min(n => n.Y);
-                    x = minX + 80; y = minY + 32; visualName = group.Name;
-                    return true;
-                }
-            }
-            x = node.X + 68; y = node.Y + 40; visualName = node.Name;
-            return true;
-        }
-
         private bool EconomyLinkIsInternalToCollapsedSubsystem(EconomyNode source, EconomyNode target)
         {
             if (source.SubsystemId is not Guid a || target.SubsystemId is not Guid b || a != b) return false;
             return EconomySubsystems.FirstOrDefault(g => g.Id == a)?.IsCollapsed == true;
-        }
-
-        private void AddEconomyPorts(EconomyNode node, Brush resourceBrush, double nodeWidth, double nodeHeight)
-        {
-            bool hasInput = EconomyLinks.Any(l => l.TargetId == node.Id) || node.Kind is EconomyNodeKind.Pool or EconomyNodeKind.Converter or EconomyNodeKind.Gate or EconomyNodeKind.Queue or EconomyNodeKind.Register or EconomyNodeKind.Sink;
-            bool hasOutput = EconomyLinks.Any(l => l.SourceId == node.Id) || node.Kind is EconomyNodeKind.Source or EconomyNodeKind.Event or EconomyNodeKind.Pool or EconomyNodeKind.Converter or EconomyNodeKind.Gate or EconomyNodeKind.Queue or EconomyNodeKind.Register or EconomyNodeKind.Action;
-            if (hasInput)
-            {
-                var input = new Ellipse { Width = 10, Height = 10, Fill = Brushes.White, Stroke = resourceBrush, StrokeThickness = 2, IsHitTestVisible = false, ToolTip = "Typed input port" };
-                Canvas.SetLeft(input, node.X - 5); Canvas.SetTop(input, node.Y + nodeHeight / 2 - 5); EconomyCanvas.Children.Add(input);
-            }
-            if (hasOutput)
-            {
-                var output = new Ellipse { Width = 10, Height = 10, Fill = resourceBrush, Stroke = Brushes.White, StrokeThickness = 1.5, IsHitTestVisible = false, ToolTip = "Typed output port" };
-                Canvas.SetLeft(output, node.X + nodeWidth - 5); Canvas.SetTop(output, node.Y + nodeHeight / 2 - 5); EconomyCanvas.Children.Add(output);
-            }
         }
 
         private void DrawEconomySubsystemFrames()
@@ -815,9 +774,9 @@ namespace GraphCalculator
                 double minX = members.Min(n => n.X), minY = members.Min(n => n.Y), maxX = members.Max(n => n.X + 136), maxY = members.Max(n => n.Y + 80);
                 if (group.IsCollapsed)
                 {
-                    var box = new Border { Width = 160, Height = 64, Background = new SolidColorBrush(Color.FromArgb(245, 245, 247, 250)), BorderBrush = Brushes.SlateGray, BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(9), Padding = new Thickness(8), Tag = group };
-                    box.Child = new StackPanel { Children = { new TextBlock { Text = group.Name, FontWeight = FontWeights.SemiBold }, new TextBlock { Text = $"{members.Count} nodes · collapsed", FontSize = 10, Foreground = Brushes.DimGray } } };
-                    Canvas.SetLeft(box, minX); Canvas.SetTop(box, minY); EconomyCanvas.Children.Add(box);
+                    var box = new Border { Width = 160, Height = 64, Background = ThemeBrush("PanelBackgroundBrush", Brushes.White), BorderBrush = ThemeBrush("BorderBrush", Brushes.SlateGray), BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(9), Padding = new Thickness(8), Tag = group, Cursor = Cursors.Hand, ToolTip = "Double-click to expand this subsystem" };
+                    box.Child = new StackPanel { Children = { new TextBlock { Text = group.Name, FontWeight = FontWeights.SemiBold }, new TextBlock { Text = $"{members.Count} nodes · collapsed", FontSize = 10, Foreground = ThemeBrush("MutedTextBrush", Brushes.DimGray) } } };
+                    Canvas.SetLeft(box, minX); Canvas.SetTop(box, minY); Panel.SetZIndex(box, 20); EconomyCanvas.Children.Add(box);
 
                     var memberIds = members.Select(n => n.Id).ToHashSet();
                     var inputs = EconomyLinks.Where(l => memberIds.Contains(l.TargetId) && !memberIds.Contains(l.SourceId))
@@ -828,13 +787,13 @@ namespace GraphCalculator
                     {
                         string resource = inputs[i]!;
                         var port = new Ellipse { Width = 9, Height = 9, Fill = Brushes.White, Stroke = EconomyResourceBrush(resource), StrokeThickness = 2, ToolTip = $"Input: {resource}", IsHitTestVisible = false };
-                        Canvas.SetLeft(port, minX - 4.5); Canvas.SetTop(port, minY + 17 + i * 13); EconomyCanvas.Children.Add(port);
+                        Canvas.SetLeft(port, minX - 4.5); Canvas.SetTop(port, minY + 17 + i * 13); Panel.SetZIndex(port, 30); EconomyCanvas.Children.Add(port);
                     }
                     for (int i = 0; i < outputs.Count; i++)
                     {
                         string resource = outputs[i]!;
                         var port = new Ellipse { Width = 9, Height = 9, Fill = Brushes.White, Stroke = EconomyResourceBrush(resource), StrokeThickness = 2, ToolTip = $"Output: {resource}", IsHitTestVisible = false };
-                        Canvas.SetLeft(port, minX + 155.5); Canvas.SetTop(port, minY + 17 + i * 13); EconomyCanvas.Children.Add(port);
+                        Canvas.SetLeft(port, minX + 155.5); Canvas.SetTop(port, minY + 17 + i * 13); Panel.SetZIndex(port, 30); EconomyCanvas.Children.Add(port);
                     }
                 }
                 else
@@ -896,18 +855,25 @@ namespace GraphCalculator
                 }
                 catch { continue; }
                 if (!double.IsFinite(craftsPerSecond) || craftsPerSecond <= 0) continue;
-                double crafts = craftsPerSecond * dt;
+                double desired = craftsPerSecond * dt;
+                double crafts = double.PositiveInfinity;
+                double batch = EconomyGranularity.CraftBatch(recipe.Inputs.Concat(recipe.Outputs)
+                    .Select(i => (i.Amount, EconomyMinimumUnit(EconomyNodes.FirstOrDefault(n => n.Id == i.NodeId)?.Resource ?? i.Resource))));
+                if (!double.IsFinite(batch)) { recipe.FractionalDemand = 0; continue; }
                 foreach (EconomyRecipeItem input in recipe.Inputs)
                 {
                     EconomyNode? node = EconomyNodes.FirstOrDefault(n => n.Id == input.NodeId);
                     if (node == null || input.Amount <= 0) { crafts = 0; break; }
-                    crafts = Math.Min(crafts, node.Amount / input.Amount);
+                    crafts = Math.Min(crafts, EconomyAvailable(node) / input.Amount);
                 }
                 foreach (EconomyRecipeItem output in recipe.Outputs)
                 {
                     EconomyNode? node = EconomyNodes.FirstOrDefault(n => n.Id == output.NodeId);
                     if (node?.IsStorage == true && output.Amount > 0) crafts = Math.Min(crafts, Math.Max(0, node.Capacity - node.Amount) / output.Amount);
                 }
+                double carry = recipe.FractionalDemand;
+                crafts = EconomyGranularity.Accrue(desired, batch, crafts, ref carry);
+                recipe.FractionalDemand = carry;
                 if (crafts <= 1e-12) continue;
                 foreach (EconomyRecipeItem input in recipe.Inputs)
                 {
@@ -953,6 +919,11 @@ namespace GraphCalculator
             }
         }
 
+        private double EconomyMinimumUnit(string resource) =>
+            EconomyGranularity.NormalizeUnit(EconomyResourceStyles.FirstOrDefault(s => s.Resource.Equals(resource, StringComparison.OrdinalIgnoreCase))?.MinimumUnit ?? 0);
+
+        private double EconomyAvailable(EconomyNode node) => EconomyGranularity.Whole(node.Amount, EconomyMinimumUnit(node.Resource));
+
         private Brush EconomyResourceBrush(string resource, byte alpha = 255)
         {
             EnsureEconomyResourceStyles();
@@ -972,10 +943,26 @@ namespace GraphCalculator
         private void EconomyResourceStyleApplyButton_Click(object sender, RoutedEventArgs e)
         {
             if (EconomyResourceStylesListBox.SelectedItem is not EconomyResourceStyle style) return;
+            if (!TryEconomyDouble(EconomyResourceMinimumUnitTextBox.Text, out double minimum) || !double.IsFinite(minimum) ||
+                minimum < 0 || (minimum > 0 && EconomyGranularity.NormalizeUnit(minimum) == 0))
+            {
+                MessageBox.Show(this, "Minimum unit must be 0 (continuous), or between 0.000000001 and 1000000000000.", "Resource settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (style.MinimumUnit != minimum)
+            {
+                // Grain changes invalidate accumulated rate demand, but never delete existing stock credits.
+                _economyPlaying = false;
+                _economyTimer.Stop();
+                foreach (EconomyLink link in EconomyLinks.Where(l => EconomyNodes.Any(n => n.Id == l.SourceId && n.Resource.Equals(style.Resource, StringComparison.OrdinalIgnoreCase))))
+                    link.FractionalDemand = 0;
+                foreach (EconomyRecipe recipe in EconomyRecipes) recipe.FractionalDemand = 0;
+                style.MinimumUnit = minimum;
+            }
             style.ColorHex = EconomyResourceColorTextBox.Text;
             style.Icon = EconomyResourceIconTextBox.Text;
             style.Unit = EconomyResourceUnitTextBox.Text;
-            MarkProjectDirty(); RenderEconomyDiagram(); RenderEconomyChart();
+            MarkProjectDirty(); RenderEconomyDiagram(); RenderEconomyChart(); UpdateEconomyDiagnostics();
         }
 
         private void EconomyResourceStylesListBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -984,6 +971,7 @@ namespace GraphCalculator
             EconomyResourceColorTextBox.Text = style.ColorHex;
             EconomyResourceIconTextBox.Text = style.Icon;
             EconomyResourceUnitTextBox.Text = style.Unit;
+            EconomyResourceMinimumUnitTextBox.Text = style.MinimumUnit.ToString("G", CultureInfo.InvariantCulture);
         }
 
         // ----- replay / debugger / sensitivity ------------------------------------------------
@@ -1052,7 +1040,7 @@ namespace GraphCalculator
             try
             {
                 double horizon = ReadEconomyPredictionHorizon(); double dt = ReadEconomyDt(); long seed = ReadEconomySeed();
-                EconomySimulationModel model = EconomySimulationModel.Capture(EconomyNodes, EconomyLinks, EconomyParameters, EconomyRecipes);
+                EconomySimulationModel model = EconomySimulationModel.Capture(EconomyNodes, EconomyLinks, EconomyParameters, EconomyRecipes, EconomyResourceStyles);
                 EconomyNode target = EconomyTargetNodeComboBox.SelectedItem as EconomyNode ?? EconomyNodes.First();
                 string report = await System.Threading.Tasks.Task.Run(() =>
                 {
@@ -1088,10 +1076,10 @@ namespace GraphCalculator
         private static SharedAsset FromWorkspaceSharedAsset(WorkspaceSharedAsset a) => new() { Id = a.Id == Guid.Empty ? Guid.NewGuid() : a.Id, Kind = Enum.TryParse(a.Kind, true, out SharedAssetKind k) ? k : SharedAssetKind.Function, Name = a.Name, ParameterName = a.ParameterName, Formula = a.Formula, Description = a.Description, Unit = a.Unit, Points = a.Points?.ToList() ?? [] };
         private static WorkspaceEconomySubsystem ToWorkspaceSubsystem(EconomySubsystem g) => new() { Id = g.Id, Name = g.Name, IsCollapsed = g.IsCollapsed, Notes = g.Notes };
         private static EconomySubsystem FromWorkspaceSubsystem(WorkspaceEconomySubsystem g) => new() { Id = g.Id == Guid.Empty ? Guid.NewGuid() : g.Id, Name = g.Name, IsCollapsed = g.IsCollapsed, Notes = g.Notes };
-        private static WorkspaceEconomyResourceStyle ToWorkspaceResourceStyle(EconomyResourceStyle r) => new() { Resource = r.Resource, ColorHex = r.ColorHex, Icon = r.Icon, Unit = r.Unit };
-        private static EconomyResourceStyle FromWorkspaceResourceStyle(WorkspaceEconomyResourceStyle r) => new() { Resource = r.Resource, ColorHex = r.ColorHex, Icon = r.Icon, Unit = r.Unit };
-        private static WorkspaceEconomyRecipe ToWorkspaceRecipe(EconomyRecipe r) => new() { Id = r.Id, ConverterNodeId = r.ConverterNodeId, Name = r.Name, CraftRateExpression = r.CraftRateExpression, IsEnabled = r.IsEnabled, Inputs = r.Inputs.Select(i => new WorkspaceEconomyRecipeItem { NodeId = i.NodeId, Resource = i.Resource, Amount = i.Amount }).ToList(), Outputs = r.Outputs.Select(i => new WorkspaceEconomyRecipeItem { NodeId = i.NodeId, Resource = i.Resource, Amount = i.Amount }).ToList() };
-        private static EconomyRecipe FromWorkspaceRecipe(WorkspaceEconomyRecipe r) => new() { Id = r.Id == Guid.Empty ? Guid.NewGuid() : r.Id, ConverterNodeId = r.ConverterNodeId, Name = r.Name, CraftRateExpression = r.CraftRateExpression, IsEnabled = r.IsEnabled, Inputs = r.Inputs?.Select(i => new EconomyRecipeItem { NodeId = i.NodeId, Resource = i.Resource, Amount = i.Amount }).ToList() ?? [], Outputs = r.Outputs?.Select(i => new EconomyRecipeItem { NodeId = i.NodeId, Resource = i.Resource, Amount = i.Amount }).ToList() ?? [] };
+        private static WorkspaceEconomyResourceStyle ToWorkspaceResourceStyle(EconomyResourceStyle r) => new() { Resource = r.Resource, ColorHex = r.ColorHex, Icon = r.Icon, Unit = r.Unit, MinimumUnit = EconomyGranularity.NormalizeUnit(r.MinimumUnit) };
+        private static EconomyResourceStyle FromWorkspaceResourceStyle(WorkspaceEconomyResourceStyle r) => new() { Resource = r.Resource, ColorHex = r.ColorHex, Icon = r.Icon, Unit = r.Unit, MinimumUnit = EconomyGranularity.NormalizeUnit(r.MinimumUnit) };
+        private static WorkspaceEconomyRecipe ToWorkspaceRecipe(EconomyRecipe r) => new() { Id = r.Id, ConverterNodeId = r.ConverterNodeId, Name = r.Name, CraftRateExpression = r.CraftRateExpression, IsEnabled = r.IsEnabled, FractionalDemand = r.FractionalDemand, Inputs = r.Inputs.Select(i => new WorkspaceEconomyRecipeItem { NodeId = i.NodeId, Resource = i.Resource, Amount = i.Amount }).ToList(), Outputs = r.Outputs.Select(i => new WorkspaceEconomyRecipeItem { NodeId = i.NodeId, Resource = i.Resource, Amount = i.Amount }).ToList() };
+        private static EconomyRecipe FromWorkspaceRecipe(WorkspaceEconomyRecipe r) => new() { Id = r.Id == Guid.Empty ? Guid.NewGuid() : r.Id, ConverterNodeId = r.ConverterNodeId, Name = r.Name, CraftRateExpression = r.CraftRateExpression, IsEnabled = r.IsEnabled, FractionalDemand = r.FractionalDemand, Inputs = r.Inputs?.Select(i => new EconomyRecipeItem { NodeId = i.NodeId, Resource = i.Resource, Amount = i.Amount }).ToList() ?? [], Outputs = r.Outputs?.Select(i => new EconomyRecipeItem { NodeId = i.NodeId, Resource = i.Resource, Amount = i.Amount }).ToList() ?? [] };
     }
 
     public sealed class IntegrationRecoveryState

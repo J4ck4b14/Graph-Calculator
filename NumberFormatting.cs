@@ -23,6 +23,16 @@ namespace GraphCalculator
             return value.ToString("#,0.###############", NumberFormat);
         }
 
+        public static string FormatCompact(double value, int decimals = 3)
+        {
+            if (!double.IsFinite(value)) return Format(value);
+            if (value == 0) return "0";
+            decimals = Math.Clamp(decimals, 0, 12);
+            if (Math.Abs(value) >= 1e12 || Math.Abs(value) < Math.Pow(10, -decimals))
+                return value.ToString("0.###E+0", CultureInfo.InvariantCulture);
+            return value.ToString(decimals == 0 ? "#,0" : "#,0." + new string('#', decimals), NumberFormat);
+        }
+
         public static string FormatAxis(double value)
         {
             if (value == 0) return "0";

@@ -201,13 +201,13 @@ namespace GraphCalculator
             EconomyPredictionRunsTextBox.Text = Math.Max(1, project.PredictionRuns).ToString(CultureInfo.InvariantCulture);
             EconomyPredictionHorizonTextBox.Text = (project.PredictionHorizon > 0 ? project.PredictionHorizon : 30).ToString("G6", CultureInfo.InvariantCulture);
 
+            foreach (WorkspaceEconomyResourceStyle source in (project.ResourceStyles ?? []).GroupBy(r => r.Resource, StringComparer.OrdinalIgnoreCase).Select(g => g.Last())) EconomyResourceStyles.Add(FromWorkspaceResourceStyle(source));
             foreach (WorkspaceEconomyNode source in project.Nodes ?? [])
                 EconomyNodes.Add(FromWorkspaceEconomyNode(source));
             foreach (WorkspaceEconomyLink source in project.Links ?? [])
                 EconomyLinks.Add(FromWorkspaceEconomyLink(source));
             foreach (WorkspaceEconomySubsystem source in project.Subsystems ?? []) EconomySubsystems.Add(FromWorkspaceSubsystem(source));
             foreach (WorkspaceEconomyRecipe source in project.Recipes ?? []) EconomyRecipes.Add(FromWorkspaceRecipe(source));
-            foreach (WorkspaceEconomyResourceStyle source in project.ResourceStyles ?? []) EconomyResourceStyles.Add(FromWorkspaceResourceStyle(source));
 
             SyncEconomyParameters();
             foreach (WorkspaceEconomyParameter source in project.Parameters ?? [])
@@ -308,7 +308,8 @@ namespace GraphCalculator
             Delay = link.Delay,
             StartTime = link.StartTime,
             EndTime = double.IsFinite(link.EndTime) ? link.EndTime : 0,
-            IsEnabled = link.IsEnabled
+            IsEnabled = link.IsEnabled,
+            FractionalDemand = link.FractionalDemand
         };
 
         private static EconomyNode FromWorkspaceEconomyNode(WorkspaceEconomyNode source)
@@ -346,7 +347,8 @@ namespace GraphCalculator
             Delay = Math.Max(0, source.Delay),
             StartTime = Math.Max(0, source.StartTime),
             EndTime = source.EndTime <= 0 ? double.PositiveInfinity : source.EndTime,
-            IsEnabled = source.IsEnabled
+            IsEnabled = source.IsEnabled,
+            FractionalDemand = Math.Max(0, double.IsFinite(source.FractionalDemand) ? source.FractionalDemand : 0)
         };
 
         private bool ConfirmReplaceEconomy(string message)
@@ -391,7 +393,7 @@ namespace GraphCalculator
             double horizon = ReadEconomyPredictionHorizon();
             double dt = ReadEconomyDt();
             long seed = ReadEconomySeed();
-            EconomySimulationModel model = EconomySimulationModel.Capture(EconomyNodes, EconomyLinks, EconomyParameters, EconomyRecipes);
+            EconomySimulationModel model = EconomySimulationModel.Capture(EconomyNodes, EconomyLinks, EconomyParameters, EconomyRecipes, EconomyResourceStyles);
             Dictionary<string, double>? scenario = (EconomyScenarioComboBox.SelectedItem as EconomyScenario)?.ParameterValues is { } s
                 ? new Dictionary<string, double>(s, StringComparer.OrdinalIgnoreCase) : null;
             Dictionary<string, double>? selectedCohort = (EconomyCohortComboBox.SelectedItem as EconomyCohort)?.ParameterValues is { } c
@@ -579,7 +581,7 @@ namespace GraphCalculator
             double horizon = ReadEconomyPredictionHorizon();
             double dt = ReadEconomyDt();
             long seed = ReadEconomySeed();
-            EconomySimulationModel model = EconomySimulationModel.Capture(EconomyNodes, EconomyLinks, EconomyParameters, EconomyRecipes);
+            EconomySimulationModel model = EconomySimulationModel.Capture(EconomyNodes, EconomyLinks, EconomyParameters, EconomyRecipes, EconomyResourceStyles);
             var ranges = EconomyParameters.Select(p => (p.Name, p.Minimum, p.Maximum, p.Value)).ToArray();
             var targets = EconomyTargets.Select(t => new EconomyTarget { NodeId = t.NodeId, NodeName = t.NodeName, Minimum = t.Minimum, Maximum = t.Maximum, Weight = t.Weight }).ToArray();
             Dictionary<string, double>? scenario = (EconomyScenarioComboBox.SelectedItem as EconomyScenario)?.ParameterValues is { } scenarioValues

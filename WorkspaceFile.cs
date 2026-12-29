@@ -124,6 +124,7 @@ namespace GraphCalculator
         public Guid Id { get; set; }
         public Guid SourceId { get; set; }
         public Guid TargetId { get; set; }
+        public double FractionalDemand { get; set; }
         public string RateExpression { get; set; } = "1";
         public string ConditionExpression { get; set; } = "1";
         public string Label { get; set; } = string.Empty;
@@ -230,6 +231,7 @@ namespace GraphCalculator
         public string ColorHex { get; set; } = "#4169E1";
         public string Icon { get; set; } = "●";
         public string Unit { get; set; } = string.Empty;
+        public double MinimumUnit { get; set; }
     }
 
     public sealed class WorkspaceEconomyRecipeItem
@@ -243,6 +245,7 @@ namespace GraphCalculator
     {
         public Guid Id { get; set; }
         public Guid ConverterNodeId { get; set; }
+        public double FractionalDemand { get; set; }
         public string Name { get; set; } = "Recipe";
         public string CraftRateExpression { get; set; } = "1";
         public bool IsEnabled { get; set; } = true;

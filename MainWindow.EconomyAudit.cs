@@ -94,7 +94,14 @@ namespace GraphCalculator
                 if (node.Kind == EconomyNodeKind.Queue && (incoming == 0 || outgoing == 0)) warnings.Add($"{node.Name} is a Queue but is not connected on both sides.");
                 if (node.Kind == EconomyNodeKind.Register && incoming == 0 && outgoing == 0) warnings.Add($"{node.Name} is a Register with no connections.");
                 if (node.IsStorage && (!double.IsFinite(node.Capacity) || node.Capacity <= 0)) warnings.Add($"{node.Name} has an invalid capacity.");
+                double unit = EconomyMinimumUnit(node.Resource);
+                if (node.IsStorage && unit > 0 && node.Capacity < unit) warnings.Add($"{node.Name}: capacity is below the minimum unit of {node.Resource}.");
             }
+
+            foreach (EconomyRecipe recipe in EconomyRecipes.Where(r => r.IsEnabled))
+                if (!double.IsFinite(EconomyGranularity.CraftBatch(recipe.Inputs.Concat(recipe.Outputs)
+                    .Select(i => (i.Amount, EconomyMinimumUnit(nodes.TryGetValue(i.NodeId, out var n) ? n.Resource : i.Resource))))))
+                    warnings.Add($"{recipe.Name}: ingredient or output ratios cannot form a supported whole-unit craft batch.");
 
             HashSet<string> parameterNames = EconomyParameters.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (EconomyScenario scenario in EconomyScenarios)
