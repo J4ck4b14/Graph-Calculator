@@ -397,7 +397,48 @@ jobs:
           Check("Systems graph cancellation is propagated", () => {
               using var cts=new CancellationTokenSource();cts.Cancel();try{SGSimulation.Batch(new SGCompiled(SGExamples.Loot()),10,cts.Token);}catch(OperationCanceledException){return;}throw new Exception("Cancelled run completed");
           });
-          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17 + 7 + 8 + 12 + 8}; failures: {failures}");
+          // WPF's retained visual tree can be exercised on an STA without displaying a window.
+          void Sta(Action action)
+          {
+              Exception? error=null;
+              var thread=new System.Threading.Thread(()=>{try{action();}catch(Exception ex){error=ex;}});
+              thread.SetApartmentState(System.Threading.ApartmentState.STA);
+              thread.Start();thread.Join();if(error!=null)throw new Exception("WPF interaction regression: "+error.Message,error);
+          }
+          object? Field(object obj,string name)=>obj.GetType().GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic)!.GetValue(obj);
+          object? Invoke(object obj,string name,params object[] args)=>obj.GetType().GetMethod(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic)!.Invoke(obj,args);
+          void SetField(object obj,string name,object value)=>obj.GetType().GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.SetValue(obj,value);
+          SystemsDesignerControl Editor()
+          {
+              var control=new SystemsDesignerControl(()=>{});
+              control.Measure(new Size(1600,950));control.Arrange(new Rect(0,0,1600,950));control.UpdateLayout();
+              Invoke(control,"Fit");control.UpdateLayout();return control;
+          }
+          Check("Systems canvas retains node and wire visuals during 500 camera updates",()=>Sta(()=>{
+              var control=Editor();var nodeLayer=(System.Windows.Controls.Canvas)Field(control,"nodeLayer")!;var wireLayer=(System.Windows.Controls.Canvas)Field(control,"wireLayer")!;
+              var nodes=nodeLayer.Children.Cast<UIElement>().ToArray();var wires=wireLayer.Children.Cast<UIElement>().ToArray();
+              var viewport=(System.Windows.Controls.Grid)Field(control,"canvas")!;var transform=(System.Windows.Media.MatrixTransform)Field(control,"cameraTransform")!;
+              Require(nodes.Length>0&&wires.Length>0&&viewport.Children.Count==3);
+              for(int i=0;i<500;i++){SetField(control,"ox",i*13d);SetField(control,"oy",-i*7d);Invoke(control,"UpdateCamera",false);}
+              for(int i=0;i<12;i++){Invoke(control,"ZoomAt",1.14,new Point(250,120));Invoke(control,"ZoomAt",1/1.14,new Point(250,120));}
+              Require(nodes.SequenceEqual(nodeLayer.Children.Cast<UIElement>()));Require(wires.SequenceEqual(wireLayer.Children.Cast<UIElement>()));Require(ReferenceEquals(transform,Field(control,"cameraTransform")));Near(transform.Matrix.OffsetX,499*13d);Near(transform.Matrix.OffsetY,-499*7d);
+          }));
+          Check("Systems canvas drag changes only incident wire geometry and preserves visual identity",()=>Sta(()=>{
+              var control=Editor();var graph=(SGGraph)Field(control,"graph")!;var views=(System.Collections.IDictionary)Field(control,"wireViews")!;
+              var node=graph.Nodes.First(n=>graph.Wires.Any(w=>w.From==n.Id||w.To==n.Id)&&graph.Wires.Any(w=>w.From!=n.Id&&w.To!=n.Id));
+              var related=graph.Wires.First(w=>w.From==node.Id||w.To==node.Id);var unrelated=graph.Wires.First(w=>w.From!=node.Id&&w.To!=node.Id);
+              var a=(System.Windows.Shapes.Path)Field(views[related]!,"Line")!;var b=(System.Windows.Shapes.Path)Field(views[unrelated]!,"Line")!;var beforeA=a.Data;var beforeB=b.Data;
+              var nodeViews=(System.Collections.IDictionary)Field(control,"nodeViews")!;var root=Field(nodeViews[node.Id]!,"Root");
+              node.X+=137;node.Y-=80;Invoke(control,"MoveNodeVisual",node);
+              Require(ReferenceEquals(root,Field(nodeViews[node.Id]!,"Root")));Require(!ReferenceEquals(beforeA,a.Data));Require(ReferenceEquals(beforeB,b.Data));
+              var move=(System.Windows.Media.TranslateTransform)Field(nodeViews[node.Id]!,"Move")!;Near(move.X,137);Near(move.Y,-80);
+          }));
+          Check("Systems canvas zoom remains cursor anchored",()=>Sta(()=>{
+              var control=Editor();var matrix=(System.Windows.Media.MatrixTransform)Field(control,"cameraTransform")!;var anchorPoint=new Point(180,125);
+              var inv=matrix.Matrix;inv.Invert();var point=inv.Transform(anchorPoint);Invoke(control,"ZoomAt",1.25,anchorPoint);
+              var after=matrix.Matrix.Transform(point);Near(after.X,anchorPoint.X);Near(after.Y,anchorPoint.Y);
+          }));
+          Console.WriteLine($"Regression checks: {cases.Length + 4 + 17 + 7 + 8 + 12 + 8 + 3}; failures: {failures}");
           return failures == 0 ? 0 : 1;
           '@ | Set-Content (Join-Path $testDir 'Program.cs')
           dotnet run --project (Join-Path $testDir 'Regression.csproj') --configuration Release
